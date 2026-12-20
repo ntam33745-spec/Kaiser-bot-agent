@@ -18,11 +18,13 @@ services:
           name: kaiser-db
           property: connectionString
       - key: GEMINI_HELIUM_MODEL_ID
-        value: gemini-2.5-flash
-      - key: GEMINI_ANGON_MODEL_ID
-        value: gemini-2.5-pro
+        value: gemini-helium
+      - key: GEMINI_NEON_MODEL_ID
+        value: gemini-4-neon
       - key: GEMINI_CARBON_MODEL_ID
-        value: gemini-2.5-flash-lite
+        value: gemini-4-carbon
+      - key: GEMINI_ARGON_MODEL_ID
+        value: gemini-4-argon
       # Optional: uncomment if you want a fixed Admin Bearer token instead of the first-run web password setup
       # - key: KAISER_ADMIN_TOKEN
       #   sync: false

@@ -2,7 +2,7 @@
 
 Nền tảng AI Agent mô-đun chạy trực tiếp trên **Render (Node.js 22 + PostgreSQL)**:
 - **Trang web cấu hình tích hợp sẵn** ngay trên cùng địa chỉ Render: thiết lập mật khẩu quản trị lần đầu, dán **Telegram Bot Token**, **danh sách tới 100 Gemini API Key**, chỉnh **System Prompt**, bấm **Lưu & Kích Hoạt Bot** là chạy.
-- **Tự động chuyển đổi Model khi Gemini lỗi HTTP 503**: chuyển ngay giữa `helium` → `carbon` → `angon`, đưa model quá tải vào cooldown 60 giây mà không hạ điểm hay xoay vòng API key khỏe.
+- **Tự động chuyển đổi Model khi Gemini lỗi HTTP 503**: chuyển ngay giữa `helium` → `argon` → `neon` → `carbon`, đưa model quá tải vào cooldown 60 giây mà không hạ điểm hay xoay vòng API key khỏe.
 - **System Prompt có phiên bản**: gửi kèm `systemInstruction` vào mọi lệnh gọi Gemini, xem/cập nhật qua web hoặc lệnh Telegram `/prompt`.
 - **Bảo mật mặc định**: mật khẩu quản trị băm `scrypt`, session Bearer token chỉ giữ trong RAM trình duyệt, Bot Token/Webhook Secret/API keys mã hóa AES-256-GCM trong PostgreSQL bằng truy vấn tham số hóa, xác thực webhook Telegram bằng `X-Telegram-Bot-Api-Secret-Token`.
 
