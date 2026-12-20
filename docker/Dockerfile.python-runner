@@ -1,0 +1,14 @@
+FROM python:3.12-slim
+
+RUN useradd --create-home --shell /usr/sbin/nologin kaiser
+WORKDIR /workspace
+COPY runtimes/python/runner.py /opt/kaiser/runner.py
+RUN chown -R kaiser:kaiser /workspace /opt/kaiser
+
+USER kaiser
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    KAISER_WORKSPACE=/workspace
+
+ENTRYPOINT ["python3", "-I", "/opt/kaiser/runner.py"]
+  
