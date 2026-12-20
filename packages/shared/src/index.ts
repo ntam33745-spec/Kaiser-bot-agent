@@ -19,7 +19,7 @@ export type TaskStatus =
 
 export type PriorityLevel = "low" | "medium" | "high" | "critical";
 
-export type ModelAlias = "helium" | "angon" | "carbon";
+export type ModelAlias = "helium" | "neon" | "carbon" | "argon";
 
 export type PermissionLevel = "read" | "write" | "network" | "dispatch" | "admin";
 
