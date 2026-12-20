@@ -2,7 +2,7 @@
  * @kaiser/model-providers
  * Official Google Gemini REST API provider with three independently configurable aliases:
  * - Gemini Helium (primary)
- * - Gemini Angon (deep reasoning)
+ * - Gemini Neon / Carbon / Argon (Gemini 4 reasoning models)
  * - Gemini Carbon (lightweight / fallback)
  *
  * Includes availability checks, fallback chains, timeouts, token usage accounting,
@@ -83,45 +83,58 @@ export class ProviderHttpError extends Error {
 
 export function createDefaultModels(env?: {
   GEMINI_HELIUM_MODEL_ID?: string;
-  GEMINI_ANGON_MODEL_ID?: string;
+  GEMINI_NEON_MODEL_ID?: string;
   GEMINI_CARBON_MODEL_ID?: string;
+  GEMINI_ARGON_MODEL_ID?: string;
 }): ModelConfig[] {
   const ts = nowIso();
   return [
     {
       alias: "helium",
       displayName: "Gemini Helium",
-      modelId: env?.GEMINI_HELIUM_MODEL_ID?.trim() || "gemini-2.5-flash",
+      modelId: env?.GEMINI_HELIUM_MODEL_ID?.trim() || "gemini-helium",
       enabled: true,
       isDefault: true,
-      fallbackAlias: "carbon",
-      timeoutMs: 30_000,
-      maxOutputTokens: 4096,
+      fallbackAlias: "argon",
+      timeoutMs: 60_000,
+      maxOutputTokens: 8192,
       temperature: 0.3,
       updatedAt: ts,
     },
     {
-      alias: "angon",
-      displayName: "Gemini Angon",
-      modelId: env?.GEMINI_ANGON_MODEL_ID?.trim() || "gemini-2.5-pro",
+      alias: "neon",
+      displayName: "Gemini Neon",
+      modelId: env?.GEMINI_NEON_MODEL_ID?.trim() || "gemini-4-neon",
       enabled: true,
       isDefault: false,
       fallbackAlias: "helium",
-      timeoutMs: 45_000,
+      timeoutMs: 90_000,
       maxOutputTokens: 8192,
-      temperature: 0.2,
+      temperature: 0.3,
       updatedAt: ts,
     },
     {
       alias: "carbon",
       displayName: "Gemini Carbon",
-      modelId: env?.GEMINI_CARBON_MODEL_ID?.trim() || "gemini-2.5-flash-lite",
+      modelId: env?.GEMINI_CARBON_MODEL_ID?.trim() || "gemini-4-carbon",
       enabled: true,
       isDefault: false,
-      fallbackAlias: null,
-      timeoutMs: 20_000,
-      maxOutputTokens: 2048,
-      temperature: 0.4,
+      fallbackAlias: "neon",
+      timeoutMs: 90_000,
+      maxOutputTokens: 8192,
+      temperature: 0.2,
+      updatedAt: ts,
+    },
+    {
+      alias: "argon",
+      displayName: "Gemini Argon",
+      modelId: env?.GEMINI_ARGON_MODEL_ID?.trim() || "gemini-4-argon",
+      enabled: true,
+      isDefault: false,
+      fallbackAlias: "helium",
+      timeoutMs: 90_000,
+      maxOutputTokens: 8192,
+      temperature: 0.3,
       updatedAt: ts,
     },
   ];
@@ -252,7 +265,8 @@ export class GeminiModelProvider {
   }
 
   private resolveFallbackChain(startAlias?: ModelAlias, nowMs = Date.now()): ModelConfig[] {
-    const primary = startAlias ? this.models.get(startAlias) : this.getDefaultModel();
+    const legacy = (startAlias as string | undefined) === "angon" ? "neon" : startAlias; // old tasks saved with alias "angon"
+    const primary = legacy ? this.models.get(legacy) : this.getDefaultModel();
     if (!primary) throw new Error(`Unknown model alias: ${startAlias}`);
     const ordered: ModelConfig[] = [];
     const visited = new Set<ModelAlias>();
