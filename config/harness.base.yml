@@ -1,0 +1,102 @@
+# KAISER Base Harness Bundle (inspired by deepseek-harness dsh-base)
+# Plugins are mounted in deterministic order; each plugin registers reversible
+# services, typed events, and swap-point adapters into the shared HarnessContext.
+schema: kaiser.bundle/v1
+name: kaiser-base
+version: 1.0.0
+
+plugins:
+  - id: security.redactor
+    enabled: true
+    config:
+      redactPatterns:
+        - "AIza[0-9A-Za-z_-]{20,}"
+        - "ghp_[0-9A-Za-z]{20,}"
+        - "github_pat_[0-9A-Za-z_]{20,}"
+        - "Bearer\\s+[A-Za-z0-9._~+/=-]{16,}"
+
+  - id: key-manager
+    enabled: true
+    config:
+      maxKeys: 100
+      strategy: health_aware
+      maxRetriesPerRequest: 3
+      baseCooldownMs: 60000
+      maxCooldownMs: 900000
+
+  - id: model-provider.gemini
+    enabled: true
+    config:
+      defaultAlias: helium
+      timeoutMs: 30000
+      autoFailoverOn503: true
+      serviceUnavailableCooldownMs: 60000
+      aliases:
+        helium:
+          displayName: "Gemini Helium"
+          modelId: "${GEMINI_HELIUM_MODEL_ID:-gemini-2.5-flash}"
+          enabled: true
+          role: "primary"
+        angon:
+          displayName: "Gemini Angon"
+          modelId: "${GEMINI_ANGON_MODEL_ID:-gemini-2.5-pro}"
+          enabled: true
+          role: "reasoning"
+        carbon:
+          displayName: "Gemini Carbon"
+          modelId: "${GEMINI_CARBON_MODEL_ID:-gemini-2.5-flash-lite}"
+          enabled: true
+          role: "fallback"
+
+  - id: memory.runtime
+    enabled: true
+    swapPoint: persistence
+    config:
+      scopes:
+        - short_term
+        - long_term
+        - execution
+        - project
+        - recovery
+
+  - id: skills.runtime
+    enabled: true
+    config:
+      lazyLoad: true
+      catalogPath: "skills/catalog.json"
+
+  - id: mcp.runtime
+    enabled: true
+    config:
+      requireExplicitAuthorization: true
+      defaultTimeoutMs: 15000
+      allowedSchemes: ["https"]
+
+  - id: tool.runtime
+    enabled: true
+    config:
+      allowUnrestrictedShell: false
+      requireArgumentValidation: true
+
+  - id: subagents.runtime
+    enabled: true
+    config:
+      maxConcurrent: 3
+      agents:
+        - architect
+        - developer
+        - debugger
+        - research
+        - tester
+        - reviewer
+
+  - id: planning.runtime
+    enabled: true
+    config:
+      maxSubtasks: 24
+      enforceAcyclicGraph: true
+
+  - id: verification.runtime
+    enabled: true
+    config:
+      requireEvidenceForCompletion: true
