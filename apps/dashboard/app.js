@@ -1,0 +1,957 @@
+/*
+ * KAISER Bot Studio — Unified Render Web Control Panel
+ * - Same-origin REST API (no external backend URL needed)
+ * - First-run admin password setup or login (session Bearer token kept ONLY in JS memory)
+ * - Quick Setup: paste Telegram Bot Token + Gemini API Key list + System Prompt -> Save & Activate
+ * - Live management: Telegram webhook, 3 Gemini models + HTTP 503 auto-failover, 100 API keys,
+ *   System Prompt versioning, 6 Sub-Agents, 10 Skills, Runtimes, Memory & Tasks.
+ * - Strictly renders dynamic text with createElement + textContent.
+ */
+(() => {
+  const DEFAULT_PROMPT = [
+    "You are Kaiser, an autonomous engineering AI Agent.",
+    "",
+    "Your purpose is to understand, plan, execute, verify and complete complex technical tasks.",
+    "You operate through a modular Agent Harness with access to approved tools, skills, sub-agents, memory and execution runtimes.",
+    "You must inspect existing work before replacing it, preserve existing architecture, and never claim an operation succeeded without verification.",
+    "You must save task progress, recover unfinished work, and distinguish verified results from assumptions.",
+  ].join("\n");
+
+  const state = {
+    token: "",
+    page: "setup",
+    authMode: "needs-claim",
+    persistenceMode: "in-memory-ephemeral",
+    ephemeralMasterKey: false,
+    renderExternalUrl: "",
+    lastQuickResult: null,
+  };
+
+  const els = {
+    authGate: document.getElementById("authGate"),
+    authTitle: document.getElementById("authTitle"),
+    authSubtitle: document.getElementById("authSubtitle"),
+    authForm: document.getElementById("authForm"),
+    authPassword: document.getElementById("authPassword"),
+    authSubmitBtn: document.getElementById("authSubmitBtn"),
+    authError: document.getElementById("authError"),
+    appShell: document.getElementById("appShell"),
+    navList: document.getElementById("navList"),
+    logoutBtn: document.getElementById("logoutBtn"),
+    pageTitle: document.getElementById("pageTitle"),
+    pageSubtitle: document.getElementById("pageSubtitle"),
+    persistenceBadge: document.getElementById("persistenceBadge"),
+    connDot: document.getElementById("connDot"),
+    connLabel: document.getElementById("connLabel"),
+    warnBanner: document.getElementById("warnBanner"),
+    toast: document.getElementById("toast"),
+    contentArea: document.getElementById("contentArea"),
+  };
+
+  function el(tag, attrs = {}, children = []) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === "class") node.className = v;
+      else if (k === "text") node.textContent = String(v);
+      else if (k === "checked") node.checked = Boolean(v);
+      else if (k === "value") node.value = String(v);
+      else if (k.startsWith("on") && typeof v === "function") {
+        node.addEventListener(k.slice(2).toLowerCase(), v);
+      } else if (v !== undefined && v !== null) {
+        node.setAttribute(k, String(v));
+      }
+    }
+    for (const child of children) {
+      if (child !== null && child !== undefined && child !== false) {
+        node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+      }
+    }
+    return node;
+  }
+
+  function showToast(message) {
+    els.toast.textContent = message;
+    els.toast.classList.remove("hidden");
+    setTimeout(() => els.toast.classList.add("hidden"), 3800);
+  }
+
+  function clearContent() {
+    while (els.contentArea.firstChild) els.contentArea.removeChild(els.contentArea.firstChild);
+  }
+
+  function badgeClass(val) {
+    const s = String(val).toLowerCase();
+    if (["healthy", "completed", "ready", "enabled", "on", "ok", "true", "postgresql"].includes(s)) return "badge ok";
+    if (["cooldown", "paused", "partially_completed", "degraded", "planning", "running"].includes(s)) return "badge warn";
+    if (["invalid", "failed", "disabled", "off", "error", "false"].includes(s)) return "badge err";
+    return "badge purple";
+  }
+
+  async function api(path, options = {}) {
+    const headers = {
+      "Content-Type": "application/json",
+      ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
+      ...(options.headers || {}),
+    };
+    const res = await fetch(path, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/claim") {
+      state.token = "";
+      showAuthScreen();
+    }
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  const PAGE_META = {
+    setup: [
+      "Cấu Hình Nhanh Bot",
+      "Dán Bot Token, danh sách Gemini API Key và System Prompt — bấm Lưu & Kích Hoạt để bot hoạt động ngay.",
+    ],
+    telegram: [
+      "Bot Telegram",
+      "Kiểm tra kết nối @bot, trạng thái webhook HTTPS và gửi tin nhắn test.",
+    ],
+    overview: ["Tổng Quan", "Trạng thái Agent, model mặc định, sức khoẻ API Key Pool và sự kiện chuyển đổi 503."],
+    models: ["Model Manager", "Cấu hình độc lập Gemini Helium, Gemini Angon và Gemini Carbon (tự đổi khi 503)."],
+    keys: ["API Key Pool (100)", "Quản lý tối đa 100 Gemini API key mã hóa AES-256-GCM và xoay vòng theo quota."],
+    agents: ["Sub-Agents (6)", "Xem quyền hạn và bật/tắt 6 agent chuyên biệt."],
+    runtimes: ["Runtimes & GitHub Actions", "Danh sách tool allowlist và dispatch workflow GitHub Actions."],
+    skills: ["Skills (10)", "Bật/tắt các skill tải theo ngữ cảnh (lazy loading)."],
+    prompt: ["System Prompt", "Chỉnh sửa, lưu phiên bản và khôi phục System Prompt cho Agent."],
+    memory: ["Memory & Recovery", "Theo dõi bộ nhớ ngắn/dài hạn và tác vụ có thể tiếp tục."],
+    tasks: ["Task Center", "Tạo, chạy, tạm dừng, tiếp tục hoặc hủy tác vụ."],
+  };
+
+  function showAuthScreen() {
+    els.appShell.classList.add("hidden");
+    els.authGate.classList.remove("hidden");
+    els.connDot.classList.remove("online");
+    els.connLabel.textContent = "Chưa đăng nhập";
+    els.authPassword.value = "";
+    els.authError.classList.add("hidden");
+
+    if (state.authMode === "needs-claim") {
+      els.authTitle.textContent = "Thiết lập mật khẩu quản trị (lần đầu)";
+      els.authSubtitle.textContent =
+        "Tạo mật khẩu quản trị tối thiểu 8 ký tự để bảo vệ Bot Token và API Key của bạn.";
+      els.authPassword.placeholder = "Tạo mật khẩu mới (tối thiểu 8 ký tự)";
+      els.authSubmitBtn.textContent = "Tạo mật khẩu & Bắt đầu";
+    } else if (state.authMode === "env-token") {
+      els.authTitle.textContent = "Đăng nhập bằng Admin Token";
+      els.authSubtitle.textContent = "Server đã cấu hình KAISER_ADMIN_TOKEN trong biến môi trường Render.";
+      els.authPassword.placeholder = "Nhập KAISER_ADMIN_TOKEN";
+      els.authSubmitBtn.textContent = "Đăng nhập";
+    } else {
+      els.authTitle.textContent = "Đăng nhập KAISER";
+      els.authSubtitle.textContent = "Nhập mật khẩu quản trị đã tạo để quản lý Bot và API Key.";
+      els.authPassword.placeholder = "Mật khẩu quản trị";
+      els.authSubmitBtn.textContent = "Đăng nhập";
+    }
+  }
+
+  function showAppShell() {
+    els.authGate.classList.add("hidden");
+    els.appShell.classList.remove("hidden");
+    els.connDot.classList.add("online");
+    els.connLabel.textContent = "Đã kết nối server";
+    els.persistenceBadge.textContent =
+      state.persistenceMode === "postgresql" ? "PostgreSQL (bền vững)" : "RAM tạm thời";
+    els.persistenceBadge.className = badgeClass(state.persistenceMode === "postgresql" ? "postgresql" : "cooldown");
+
+    const warnings = [];
+    if (state.persistenceMode !== "postgresql") {
+      warnings.push("Chưa gắn DATABASE_URL (PostgreSQL): dữ liệu sẽ mất khi server khởi động lại.");
+    }
+    if (state.ephemeralMasterKey) {
+      warnings.push("Chưa đặt KAISER_MASTER_ENCRYPTION_KEY: khóa mã hóa sẽ tạo mới sau mỗi lần restart.");
+    }
+    if (warnings.length > 0) {
+      els.warnBanner.textContent = warnings.join(" ");
+      els.warnBanner.classList.remove("hidden");
+    } else {
+      els.warnBanner.classList.add("hidden");
+    }
+  }
+
+  async function renderSetup() {
+    clearContent();
+    let activePrompt = DEFAULT_PROMPT;
+    let botConfigured = false;
+    let botUsername = "";
+    let keysTotal = 0;
+    let defaultAlias = "helium";
+
+    try {
+      const [overview, promptData] = await Promise.all([api("/api/overview"), api("/api/prompt")]);
+      botConfigured = Boolean(overview.botConfigured);
+      botUsername = overview.botUsername || "";
+      keysTotal = overview.keys?.total ?? 0;
+      defaultAlias = overview.defaultModel?.alias || "helium";
+      activePrompt = promptData.active?.content || DEFAULT_PROMPT;
+    } catch {
+      // Keep default form values if first call has an issue
+    }
+
+    const statusLine = el("div", { class: "card glass" }, [
+      el("h3", { text: "Trạng thái hiện tại" }),
+      el("div", { class: "grid-3" }, [
+        el("div", {}, [
+          el("div", { class: "muted", text: "Bot Telegram" }),
+          el("div", {
+            class: "metric",
+            text: botConfigured ? (botUsername ? `@${botUsername}` : "Đã cấu hình") : "Chưa nhập",
+          }),
+        ]),
+        el("div", {}, [
+          el("div", { class: "muted", text: "Gemini API Keys" }),
+          el("div", { class: "metric", text: `${keysTotal}/100` }),
+        ]),
+        el("div", {}, [
+          el("div", { class: "muted", text: "Model mặc định" }),
+          el("div", { class: "metric", text: defaultAlias }),
+        ]),
+      ]),
+    ]);
+
+    const botTokenInput = el("input", {
+      type: "password",
+      placeholder: botConfigured
+        ? "Đã có Bot Token (để trống nếu không muốn đổi)"
+        : "Dán Telegram Bot Token từ @BotFather (vd: 123456:ABC...)",
+      autocomplete: "off",
+    });
+    const allowedUsersInput = el("input", {
+      type: "text",
+      placeholder: "Telegram User ID được phép dùng bot (vd: 123456789, cách nhau dấu phẩy — bỏ trống nếu mở)",
+    });
+    const publicUrlInput = el("input", {
+      type: "url",
+      value: state.renderExternalUrl || (window.location.protocol === "https:" ? window.location.origin : ""),
+      placeholder: "https://kaiser-bot.onrender.com (dùng để tự đăng ký webhook)",
+    });
+    const keysTextarea = el("textarea", {
+      class: "code-input",
+      placeholder: [
+        "Dán danh sách Gemini API Key (mỗi dòng 1 key, tối đa 100 key):",
+        "AIzaSy...",
+        "KeyChinh|project-a|AIzaSy...",
+        "KeyDuPhong|project-b|AIzaSy...",
+      ].join("\n"),
+    });
+    const modelSelect = el("select", {}, [
+      el("option", { value: "helium", text: "Gemini Helium (gemini-2.5-flash — mặc định)" }),
+      el("option", { value: "carbon", text: "Gemini Carbon (gemini-2.5-flash-lite — nhẹ/nhanh)" }),
+      el("option", { value: "angon", text: "Gemini Angon (gemini-2.5-pro — suy luận sâu)" }),
+    ]);
+    modelSelect.value = defaultAlias;
+
+    const failoverCheck = el("input", { type: "checkbox", checked: true });
+    const webhookCheck = el("input", { type: "checkbox", checked: true });
+    const promptTextarea = el("textarea", { class: "code-input", value: activePrompt });
+    const resultContainer = el("div");
+
+    if (state.lastQuickResult) {
+      resultContainer.appendChild(el("div", { class: "result-box", text: state.lastQuickResult }));
+    }
+
+    const submitBtn = el("button", {
+      class: "btn primary",
+      type: "button",
+      text: "Lưu & Kích Hoạt Bot",
+      onclick: async () => {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Đang xác thực & kích hoạt...";
+        try {
+          const res = await api("/api/setup/quick", {
+            method: "POST",
+            body: JSON.stringify({
+              botToken: botTokenInput.value.trim(),
+              allowedUserIds: allowedUsersInput.value.trim(),
+              apiKeysRaw: keysTextarea.value,
+              systemPrompt: promptTextarea.value.trim(),
+              defaultModel: modelSelect.value,
+              autoFailoverOn503: failoverCheck.checked,
+              publicUrl: publicUrlInput.value.trim(),
+              autoRegisterWebhook: webhookCheck.checked,
+            }),
+          });
+          const lines = [
+            "Đã lưu và kích hoạt thành công!",
+            res.botUsername ? `• Bot: @${res.botUsername}` : "• Bot: đã sẵn sàng",
+            `• API Keys: thêm mới ${res.keysAdded}, tổng ${res.keysTotal}/100`,
+            `• System Prompt: v${res.promptVersion}`,
+            res.webhookRegistered
+              ? `• Webhook Telegram: đã đăng ký (${res.webhookUrl})`
+              : `• Webhook Telegram: ${res.webhookWarning || "chưa đăng ký"}`,
+          ];
+          if (res.skippedKeys?.length) {
+            lines.push(`• Key bỏ qua: ${res.skippedKeys.join(", ")}`);
+          }
+          state.lastQuickResult = lines.join("\n");
+          showToast("Đã kích hoạt KAISER Bot!");
+          botTokenInput.value = "";
+          keysTextarea.value = "";
+          renderSetup();
+        } catch (err) {
+          showToast(`Lỗi kích hoạt: ${err.message}`);
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Lưu & Kích Hoạt Bot";
+        }
+      },
+    });
+
+    const formCard = el("div", { class: "card glass" }, [
+      el("h3", { text: "Nhập thông tin để bot chạy ngay" }),
+      el("p", {
+        class: "muted",
+        text: "Toàn bộ Bot Token và API Key được mã hóa AES-256-GCM ở phía máy chủ và không bao giờ lưu vào trình duyệt.",
+      }),
+      el("label", { class: "muted", text: "1. Telegram Bot Token" }),
+      botTokenInput,
+      el("label", { class: "muted", text: "2. Telegram User ID được phép (khuyến nghị)" }),
+      allowedUsersInput,
+      el("label", { class: "muted", text: "3. Địa chỉ public HTTPS của Render" }),
+      publicUrlInput,
+      el("label", { class: "muted", text: "4. Danh sách Gemini API Keys (tối đa 100)" }),
+      keysTextarea,
+      el("label", { class: "muted", text: "5. Model Gemini mặc định" }),
+      modelSelect,
+      el("label", { class: "row-inline" }, [
+        failoverCheck,
+        el("span", { text: "Tự động chuyển sang model Gemini khác khi gặp HTTP 503 (không hạ điểm API key khỏe)" }),
+      ]),
+      el("label", { class: "row-inline" }, [
+        webhookCheck,
+        el("span", { text: "Tự động đăng ký webhook Telegram ngay sau khi lưu" }),
+      ]),
+      el("label", { class: "muted", text: "6. System Prompt" }),
+      promptTextarea,
+      el("div", { class: "row-actions" }, [submitBtn]),
+      resultContainer,
+    ]);
+
+    els.contentArea.appendChild(statusLine);
+    els.contentArea.appendChild(formCard);
+  }
+
+  async function renderTelegram() {
+    clearContent();
+    const data = await api("/api/telegram/status");
+    const hookInput = el("input", {
+      type: "url",
+      value: data.webhook?.url || `${state.renderExternalUrl || window.location.origin}/webhooks/telegram`,
+      placeholder: "https://kaiser-bot.onrender.com/webhooks/telegram",
+    });
+    const chatIdInput = el("input", {
+      type: "text",
+      value: data.allowedUserIds?.[0] || "",
+      placeholder: "Chat ID để gửi tin test",
+    });
+    const textInput = el("input", {
+      type: "text",
+      value: "KAISER trên Render đang hoạt động bình thường!",
+      placeholder: "Nội dung tin nhắn test",
+    });
+
+    const card = el("div", { class: "card glass" }, [
+      el("h3", { text: "Trạng thái Bot Telegram" }),
+      el("div", { class: "grid-3" }, [
+        el("div", {}, [
+          el("div", { class: "muted", text: "Bot Token" }),
+          el("span", {
+            class: badgeClass(data.tokenConfigured ? "ok" : "err"),
+            text: data.tokenConfigured ? "Đã mã hóa trên server" : "Chưa nhập",
+          }),
+        ]),
+        el("div", {}, [
+          el("div", { class: "muted", text: "Webhook Secret" }),
+          el("span", {
+            class: badgeClass(data.webhookSecretSet ? "ok" : "warn"),
+            text: data.webhookSecretSet ? "Đã cấu hình" : "Tự tạo khi đăng ký",
+          }),
+        ]),
+        el("div", {}, [
+          el("div", { class: "muted", text: "Bot Info" }),
+          el("span", { text: data.bot ? `@${data.bot.username} (${data.bot.id})` : "—" }),
+        ]),
+      ]),
+      data.error ? el("p", { class: "auth-error", text: data.error }) : null,
+      data.webhook
+        ? el("p", {
+            class: "muted",
+            text: `Webhook hiện tại: ${data.webhook.url || "(chưa đặt)"} · Pending: ${data.webhook.pendingUpdateCount}${
+              data.webhook.lastErrorMessage ? ` · Lỗi cuối: ${data.webhook.lastErrorMessage}` : ""
+            }`,
+          })
+        : null,
+      el("label", { class: "muted", text: "Đăng ký / Cập nhật Webhook HTTPS" }),
+      hookInput,
+      el("button", {
+        class: "btn primary",
+        type: "button",
+        text: "Đăng ký Webhook",
+        onclick: async () => {
+          try {
+            const res = await api("/api/telegram/set-webhook", {
+              method: "POST",
+              body: JSON.stringify({ webhookUrl: hookInput.value.trim() }),
+            });
+            showToast(`Đã đăng ký webhook: ${res.webhookUrl}`);
+            renderTelegram();
+          } catch (err) {
+            showToast(`Lỗi: ${err.message}`);
+          }
+        },
+      }),
+      el("hr", { style: "border-color: var(--border); margin: 12px 0;" }),
+      el("label", { class: "muted", text: "Gửi tin nhắn kiểm tra" }),
+      chatIdInput,
+      textInput,
+      el("button", {
+        class: "btn secondary",
+        type: "button",
+        text: "Gửi tin test",
+        onclick: async () => {
+          try {
+            await api("/api/telegram/test-message", {
+              method: "POST",
+              body: JSON.stringify({ chatId: chatIdInput.value.trim(), text: textInput.value.trim() }),
+            });
+            showToast("Đã gửi tin nhắn test thành công!");
+          } catch (err) {
+            showToast(`Lỗi: ${err.message}`);
+          }
+        },
+      }),
+    ]);
+    els.contentArea.appendChild(card);
+  }
+
+  async function renderOverview() {
+    clearContent();
+    const d = await api("/api/overview");
+    els.contentArea.appendChild(
+      el("div", { class: "grid-3" }, [
+        el("div", { class: "card glass" }, [
+          el("div", { class: "muted", text: "Model mặc định" }),
+          el("div", { class: "metric", text: d.defaultModel?.displayName || "—" }),
+          el("div", { class: "muted", text: d.defaultModel?.modelId || "" }),
+        ]),
+        el("div", { class: "card glass" }, [
+          el("div", { class: "muted", text: "API Key Pool" }),
+          el("div", { class: "metric", text: `${d.keys.total}/${d.keys.max}` }),
+          el("div", { class: "muted", text: `Khỏe: ${d.keys.healthy} · Cooldown: ${d.keys.cooldown}` }),
+        ]),
+        el("div", { class: "card glass" }, [
+          el("div", { class: "muted", text: "System Prompt & Tasks" }),
+          el("div", { class: "metric", text: `v${d.activePromptVersion}` }),
+          el("div", { class: "muted", text: `Tasks: ${d.tasks.total} (${d.tasks.completed} xong)` }),
+        ]),
+      ]),
+    );
+
+    const lastSw = d.lastFailover;
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: "Tự động chuyển đổi Model khi HTTP 503" }),
+        el("p", {
+          class: "muted",
+          text: lastSw
+            ? `Lần chuyển gần nhất: ${lastSw.fromAlias} (${lastSw.fromModelId}) → ${lastSw.toAlias} (${lastSw.toModelId}) lúc ${lastSw.at} (${lastSw.reason})`
+            : "Đang bật (chưa ghi nhận lỗi HTTP 503 nào trong phiên hiện tại).",
+        }),
+        el(
+          "div",
+          { class: "row-actions" },
+          (d.modelHealth || []).map((m) =>
+            el("span", {
+              class: badgeClass(m.inCooldown ? "cooldown" : m.enabled ? "ok" : "off"),
+              text: `${m.alias}: ${m.inCooldown ? "503 COOLDOWN" : m.enabled ? "sẵn sàng" : "tắt"}`,
+            }),
+          ),
+        ),
+      ]),
+    );
+
+    const logs = (d.recentLogs || [])
+      .map((l) => `[${l.level.toUpperCase()}] ${l.scope}: ${l.message}`)
+      .join("\n");
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: "Nhật ký gần nhất" }),
+        el("pre", { class: "code-block", text: logs || "Chưa có log nào." }),
+      ]),
+    );
+  }
+
+  async function renderModels() {
+    clearContent();
+    const d = await api("/api/models");
+    const healthMap = new Map((d.modelHealth || []).map((h) => [h.alias, h]));
+    const table = el("table", { class: "table" }, [
+      el("thead", {}, [
+        el("tr", {}, [
+          el("th", { text: "Alias" }),
+          el("th", { text: "Model ID" }),
+          el("th", { text: "Fallback" }),
+          el("th", { text: "Trạng thái 503" }),
+          el("th", { text: "Thao tác" }),
+        ]),
+      ]),
+      el(
+        "tbody",
+        {},
+        (d.models || []).map((m) => {
+          const h = healthMap.get(m.alias);
+          const idInput = el("input", { type: "text", value: m.modelId });
+          return el("tr", {}, [
+            el("td", { text: `${m.displayName}${m.isDefault ? " ★" : ""}` }),
+            el("td", {}, [idInput]),
+            el("td", { text: m.fallbackAlias || "auto" }),
+            el("td", {}, [
+              el("span", {
+                class: badgeClass(h?.inCooldown ? "cooldown" : m.enabled ? "ok" : "off"),
+                text: h?.inCooldown ? "503 COOLDOWN" : m.enabled ? "Sẵn sàng" : "Đã tắt",
+              }),
+            ]),
+            el("td", { class: "row-actions" }, [
+              el("button", {
+                class: "btn secondary",
+                type: "button",
+                text: "Lưu",
+                onclick: async () => {
+                  try {
+                    await api(`/api/models/${m.alias}`, {
+                      method: "PATCH",
+                      body: JSON.stringify({ modelId: idInput.value.trim() }),
+                    });
+                    showToast(`Đã cập nhật ${m.alias}`);
+                    renderModels();
+                  } catch (err) {
+                    showToast(`Lỗi: ${err.message}`);
+                  }
+                },
+              }),
+              el("button", {
+                class: "btn primary",
+                type: "button",
+                text: "Đặt mặc định",
+                onclick: async () => {
+                  await api(`/api/models/${m.alias}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({ isDefault: true, enabled: true }),
+                  });
+                  showToast(`${m.alias} đã là model mặc định`);
+                  renderModels();
+                },
+              }),
+            ]),
+          ]);
+        }),
+      ),
+    ]);
+    els.contentArea.appendChild(el("div", { class: "card glass" }, [el("h3", { text: "Gemini Model Aliases" }), table]));
+  }
+
+  async function renderKeys() {
+    clearContent();
+    const d = await api("/api/keys");
+    const bulkInput = el("textarea", {
+      class: "code-input",
+      placeholder: "Dán nhiều key (mỗi dòng 1 key hoặc label|project|AIza...)",
+    });
+    const strategySelect = el("select", {}, [
+      el("option", { value: "health_aware", text: "Health-Aware (khuyến nghị)" }),
+      el("option", { value: "round_robin", text: "Round Robin" }),
+    ]);
+    strategySelect.value = d.strategy || "health_aware";
+
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: `Thêm hàng loạt (${d.keys.length}/${d.max})` }),
+        bulkInput,
+        el("div", { class: "row-actions" }, [
+          el("button", {
+            class: "btn primary",
+            type: "button",
+            text: "Nạp danh sách key",
+            onclick: async () => {
+              try {
+                const res = await api("/api/keys/bulk", {
+                  method: "POST",
+                  body: JSON.stringify({ rawList: bulkInput.value }),
+                });
+                showToast(`Đã thêm ${res.added} key (tổng ${res.total}/100)`);
+                renderKeys();
+              } catch (err) {
+                showToast(`Lỗi: ${err.message}`);
+              }
+            },
+          }),
+          strategySelect,
+          el("button", {
+            class: "btn secondary",
+            type: "button",
+            text: "Lưu chiến lược",
+            onclick: async () => {
+              await api("/api/keys/strategy", {
+                method: "POST",
+                body: JSON.stringify({ strategy: strategySelect.value }),
+              });
+              showToast("Đã cập nhật chiến lược xoay vòng");
+            },
+          }),
+        ]),
+      ]),
+    );
+
+    const rows = (d.keys || []).map((k) =>
+      el("tr", {}, [
+        el("td", { text: k.label }),
+        el("td", { text: k.projectId }),
+        el("td", { text: k.maskedKey }),
+        el("td", {}, [el("span", { class: badgeClass(k.inCooldown ? "cooldown" : k.health), text: k.health })]),
+        el("td", { text: `${k.successCount}/${k.failureCount}` }),
+        el("td", {}, [
+          el("button", {
+            class: "btn secondary",
+            type: "button",
+            text: "Xóa",
+            onclick: async () => {
+              await api(`/api/keys/${k.id}`, { method: "DELETE" });
+              showToast(`Đã xóa ${k.label}`);
+              renderKeys();
+            },
+          }),
+        ]),
+      ]),
+    );
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: "Danh sách API Key đã mã hóa" }),
+        el("table", { class: "table" }, [
+          el("thead", {}, [
+            el("tr", {}, [
+              el("th", { text: "Nhãn" }),
+              el("th", { text: "Project" }),
+              el("th", { text: "Key (che)" }),
+              el("th", { text: "Trạng thái" }),
+              el("th", { text: "OK/Lỗi" }),
+              el("th", { text: "Thao tác" }),
+            ]),
+          ]),
+          el("tbody", {}, rows),
+        ]),
+      ]),
+    );
+  }
+
+  async function renderAgents() {
+    clearContent();
+    const d = await api("/api/agents");
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: "Sub-Agents" }),
+        el("table", { class: "table" }, [
+          el("thead", {}, [
+            el("tr", {}, [el("th", { text: "Agent" }), el("th", { text: "Model" }), el("th", { text: "Trạng thái" }), el("th", { text: "Thao tác" })]),
+          ]),
+          el(
+            "tbody",
+            {},
+            (d.agents || []).map((a) =>
+              el("tr", {}, [
+                el("td", { text: `${a.displayName} (${a.role})` }),
+                el("td", { text: a.preferredModelAlias }),
+                el("td", {}, [el("span", { class: badgeClass(a.enabled ? "on" : "off"), text: a.enabled ? "Bật" : "Tắt" })]),
+                el("td", {}, [
+                  el("button", {
+                    class: "btn secondary",
+                    type: "button",
+                    text: a.enabled ? "Tắt" : "Bật",
+                    onclick: async () => {
+                      await api(`/api/agents/${a.role}`, { method: "PATCH", body: JSON.stringify({ enabled: !a.enabled }) });
+                      renderAgents();
+                    },
+                  }),
+                ]),
+              ]),
+            ),
+          ),
+        ]),
+      ]),
+    );
+  }
+
+  async function renderRuntimes() {
+    clearContent();
+    const d = await api("/api/runtimes");
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: "Allowed Tools" }),
+        el("p", {
+          class: "muted",
+          text: `GitHub Repos được phép: ${(d.githubAllowedRepos || []).join(", ") || "chưa cấu hình"}`,
+        }),
+        el(
+          "div",
+          { class: "row-actions" },
+          (d.tools || []).map((t) => el("span", { class: "badge purple", text: t.name })),
+        ),
+      ]),
+    );
+  }
+
+  async function renderSkills() {
+    clearContent();
+    const d = await api("/api/skills");
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: "Skills Runtime" }),
+        el("table", { class: "table" }, [
+          el("thead", {}, [
+            el("tr", {}, [el("th", { text: "Skill" }), el("th", { text: "Mô tả" }), el("th", { text: "Trạng thái" }), el("th", { text: "Thao tác" })]),
+          ]),
+          el(
+            "tbody",
+            {},
+            (d.skills || []).map((s) =>
+              el("tr", {}, [
+                el("td", { text: `${s.name}@${s.version}` }),
+                el("td", { text: s.description }),
+                el("td", {}, [el("span", { class: badgeClass(s.enabled ? "on" : "off"), text: s.enabled ? "Bật" : "Tắt" })]),
+                el("td", {}, [
+                  el("button", {
+                    class: "btn secondary",
+                    type: "button",
+                    text: s.enabled ? "Tắt" : "Bật",
+                    onclick: async () => {
+                      await api(`/api/skills/${s.name}`, { method: "PATCH", body: JSON.stringify({ enabled: !s.enabled }) });
+                      renderSkills();
+                    },
+                  }),
+                ]),
+              ]),
+            ),
+          ),
+        ]),
+      ]),
+    );
+  }
+
+  async function renderPrompt() {
+    clearContent();
+    const d = await api("/api/prompt");
+    const textarea = el("textarea", { class: "code-input", value: d.active?.content || DEFAULT_PROMPT });
+    const noteInput = el("input", { type: "text", placeholder: "Ghi chú phiên bản (vd: Tối ưu trả lời ngắn gọn)" });
+
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: `System Prompt hiện tại (v${d.active?.version ?? 1})` }),
+        textarea,
+        noteInput,
+        el("button", {
+          class: "btn primary",
+          type: "button",
+          text: "Lưu phiên bản mới",
+          onclick: async () => {
+            try {
+              const saved = await api("/api/prompt", {
+                method: "POST",
+                body: JSON.stringify({ content: textarea.value.trim(), note: noteInput.value.trim() }),
+              });
+              showToast(`Đã lưu System Prompt v${saved.active.version}`);
+              renderPrompt();
+            } catch (err) {
+              showToast(`Lỗi: ${err.message}`);
+            }
+          },
+        }),
+      ]),
+    );
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: "Lịch sử phiên bản" }),
+        el(
+          "div",
+          { class: "stack" },
+          (d.versions || [])
+            .slice()
+            .reverse()
+            .map((v) =>
+              el("div", { class: "row-actions" }, [
+                el("span", { class: "badge purple", text: `v${v.version}` }),
+                el("span", { text: `${v.author} — ${v.note}` }),
+                el("button", {
+                  class: "btn secondary",
+                  type: "button",
+                  text: "Khôi phục",
+                  onclick: async () => {
+                    await api("/api/prompt/restore", { method: "POST", body: JSON.stringify({ version: v.version }) });
+                    showToast(`Đã khôi phục về v${v.version}`);
+                    renderPrompt();
+                  },
+                }),
+              ]),
+            ),
+        ),
+      ]),
+    );
+  }
+
+  async function renderMemory() {
+    clearContent();
+    const d = await api("/api/memory");
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: `Bộ nhớ (${(d.entries || []).length} mục) · Task cần khôi phục: ${(d.recoverableTasks || []).length}` }),
+        el(
+          "pre",
+          {
+            class: "code-block",
+            text:
+              (d.entries || [])
+                .slice(0, 30)
+                .map((e) => `[${e.scope}] ${e.key}: ${e.value.slice(0, 140)}`)
+                .join("\n") || "Chưa có mục bộ nhớ nào.",
+          },
+        ),
+      ]),
+    );
+  }
+
+  async function renderTasks() {
+    clearContent();
+    const d = await api("/api/tasks");
+    const promptInput = el("textarea", { class: "code-input", placeholder: "Nhập yêu cầu tác vụ cho KAISER..." });
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: "Tạo tác vụ mới" }),
+        promptInput,
+        el("button", {
+          class: "btn primary",
+          type: "button",
+          text: "Tạo & Chạy",
+          onclick: async () => {
+            try {
+              await api("/api/tasks", {
+                method: "POST",
+                body: JSON.stringify({ prompt: promptInput.value.trim(), autoRun: true }),
+              });
+              showToast("Đã chạy tác vụ");
+              renderTasks();
+            } catch (err) {
+              showToast(`Lỗi: ${err.message}`);
+            }
+          },
+        }),
+      ]),
+    );
+    els.contentArea.appendChild(
+      el("div", { class: "card glass" }, [
+        el("h3", { text: "Danh sách tác vụ" }),
+        el(
+          "table",
+          { class: "table" },
+          [
+            el("thead", {}, [el("tr", {}, [el("th", { text: "ID" }), el("th", { text: "Tiêu đề" }), el("th", { text: "Trạng thái" }), el("th", { text: "Model" })])]),
+            el(
+              "tbody",
+              {},
+              (d.tasks || []).map((t) =>
+                el("tr", {}, [
+                  el("td", { text: t.id }),
+                  el("td", { text: t.title }),
+                  el("td", {}, [el("span", { class: badgeClass(t.status), text: t.status })]),
+                  el("td", { text: t.modelAlias }),
+                ]),
+              ),
+            ),
+          ],
+        ),
+      ]),
+    );
+  }
+
+  const RENDERERS = {
+    setup: renderSetup,
+    telegram: renderTelegram,
+    overview: renderOverview,
+    models: renderModels,
+    keys: renderKeys,
+    agents: renderAgents,
+    runtimes: renderRuntimes,
+    skills: renderSkills,
+    prompt: renderPrompt,
+    memory: renderMemory,
+    tasks: renderTasks,
+  };
+
+  function navigate(page) {
+    state.page = page;
+    const [title, subtitle] = PAGE_META[page] || PAGE_META.setup;
+    els.pageTitle.textContent = title;
+    els.pageSubtitle.textContent = subtitle;
+    for (const btn of els.navList.querySelectorAll(".nav-item")) {
+      btn.classList.toggle("active", btn.getAttribute("data-page") === page);
+    }
+    const fn = RENDERERS[page] || renderSetup;
+    fn().catch((err) => showToast(`Lỗi tải trang: ${err.message}`));
+  }
+
+  els.navList.addEventListener("click", (e) => {
+    const btn = e.target.closest(".nav-item");
+    if (!btn) return;
+    navigate(btn.getAttribute("data-page"));
+  });
+
+  els.logoutBtn.addEventListener("click", async () => {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      // ignore
+    }
+    state.token = "";
+    const status = await fetch("/api/auth/status").then((r) => r.json());
+    state.authMode = status.mode;
+    showAuthScreen();
+  });
+
+  els.authForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    els.authError.classList.add("hidden");
+    const pw = els.authPassword.value;
+    const endpoint = state.authMode === "needs-claim" ? "/api/auth/claim" : "/api/auth/login";
+    try {
+      const res = await api(endpoint, {
+        method: "POST",
+        body: JSON.stringify({ password: pw }),
+      });
+      state.token = res.token;
+      state.authMode = state.authMode === "needs-claim" ? "password" : state.authMode;
+      showAppShell();
+      navigate("setup");
+    } catch (err) {
+      els.authError.textContent = err.message;
+      els.authError.classList.remove("hidden");
+    }
+  });
+
+  async function boot() {
+    try {
+      const status = await fetch("/api/auth/status").then((r) => r.json());
+      state.authMode = status.mode;
+      state.persistenceMode = status.persistenceMode;
+      state.ephemeralMasterKey = Boolean(status.ephemeralMasterKey);
+      state.renderExternalUrl = status.renderExternalUrl || "";
+    } catch {
+      els.authTitle.textContent = "Không kết nối được máy chủ";
+      els.authSubtitle.textContent = "Hãy kiểm tra lại server Render đang chạy.";
+      return;
+    }
+    showAuthScreen();
+  }
+
+  boot();
+})();
