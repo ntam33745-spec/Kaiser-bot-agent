@@ -1,0 +1,16 @@
+{
+  "schema": "kaiser.skills/v1",
+  "count": 10,
+  "skills": [
+    { "name": "python-development", "version": "1.0.0", "permissions": ["read", "write", "dispatch"], "requiredTools": ["python_executor", "file_reader", "file_writer"] },
+    { "name": "android-development", "version": "1.0.0", "permissions": ["read", "write"], "requiredTools": ["file_reader", "file_writer", "file_search", "github_repo_reader"] },
+    { "name": "apk-build", "version": "1.0.0", "permissions": ["dispatch", "network"], "requiredTools": ["apk_builder", "github_actions_dispatcher"] },
+    { "name": "java-development", "version": "1.0.0", "permissions": ["read", "write"], "requiredTools": ["file_reader", "file_writer", "file_search"] },
+    { "name": "web-development", "version": "1.0.0", "permissions": ["read", "write"], "requiredTools": ["file_reader", "file_writer", "github_repo_writer"] },
+    { "name": "repository-analysis", "version": "1.0.0", "permissions": ["read", "network"], "requiredTools": ["github_repo_reader", "file_search", "file_reader"] },
+    { "name": "debugging", "version": "1.0.0", "permissions": ["read", "write"], "requiredTools": ["file_reader", "file_search", "python_executor"] },
+    { "name": "file-processing", "version": "1.0.0", "permissions": ["read", "write"], "requiredTools": ["file_reader", "file_writer", "github_actions_dispatcher"] },
+    { "name": "github-operations", "version": "1.0.0", "permissions": ["read", "write", "network", "dispatch"], "requiredTools": ["github_repo_reader", "github_repo_writer", "github_actions_dispatcher"] },
+    { "name": "documentation", "version": "1.0.0", "permissions": ["read", "write"], "requiredTools": ["file_reader", "file_writer"] }
+  ]
+}
