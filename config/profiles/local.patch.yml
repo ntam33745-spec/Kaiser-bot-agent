@@ -1,0 +1,17 @@
+# Local Node.js profile patch for CLI testing & development
+schema: kaiser.patch/v1
+profile: local
+extends: ../harness.base.yml
+
+overrides:
+  - id: memory.runtime
+    swapPoint: persistence
+    adapter: in-memory
+
+  - id: runtime.dispatcher
+    swapPoint: execution
+    adapter: local-dry-run
+
+  - id: surface.telegram
+    enabled: false
+    
