@@ -171,7 +171,7 @@ export async function handleTelegramUpdate(
             .slice(0, 20)
             .map(
               (k) =>
-                `• ${k.label} [${k.projectId}] ${k.maskedKey} — ${k.health} (ok:${k.successCount} err:${k.failureCount})`,
+                `• ${k.label} [${k.projectId}] ${k.maskedKey} — ${k.health} (ok:${k.successCount} err:${k.failureCount})${k.lastErrorMessage ? `\n  last error: ${k.lastErrorMessage}` : ""}`,
             )
             .join("\n");
           reply = `API Key Pool (${views.length}/100):\n${summary}${views.length > 20 ? `\n...and ${views.length - 20} more.` : ""}`;
@@ -249,7 +249,7 @@ export async function handleTelegramUpdate(
           `KAISER REPORT — ${completed.id}`,
           `Status: ${completed.status.toUpperCase()}`,
           ...completed.subtasks.map(
-            (s) => `• [${s.status}] ${s.title} (${s.assignedAgent})`,
+            (s) => `• [${s.status}] ${s.title} (${s.assignedAgent})${s.error ? `\n  error: ${s.error}` : ""}`,
           ),
           "",
           completed.executionSummaries.slice(-2).join("\n"),
