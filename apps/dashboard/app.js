@@ -113,7 +113,7 @@
       "Kiểm tra kết nối @bot, trạng thái webhook HTTPS và gửi tin nhắn test.",
     ],
     overview: ["Tổng Quan", "Trạng thái Agent, model mặc định, sức khoẻ API Key Pool và sự kiện chuyển đổi 503."],
-    models: ["Model Manager", "Cấu hình độc lập Gemini Helium, Gemini Angon và Gemini Carbon (tự đổi khi 503)."],
+    models: ["Model Manager", "Cấu hình độc lập Gemini Helium, Neon, Carbon và Argon (tự đổi khi 503)."],
     keys: ["API Key Pool (100)", "Quản lý tối đa 100 Gemini API key mã hóa AES-256-GCM và xoay vòng theo quota."],
     agents: ["Sub-Agents (6)", "Xem quyền hạn và bật/tắt 6 agent chuyên biệt."],
     runtimes: ["Runtimes & GitHub Actions", "Danh sách tool allowlist và dispatch workflow GitHub Actions."],
@@ -240,9 +240,10 @@
       ].join("\n"),
     });
     const modelSelect = el("select", {}, [
-      el("option", { value: "helium", text: "Gemini Helium (gemini-2.5-flash — mặc định)" }),
-      el("option", { value: "carbon", text: "Gemini Carbon (gemini-2.5-flash-lite — nhẹ/nhanh)" }),
-      el("option", { value: "angon", text: "Gemini Angon (gemini-2.5-pro — suy luận sâu)" }),
+      el("option", { value: "helium", text: "Gemini Helium (gemini-helium — mặc định, nhanh)" }),
+      el("option", { value: "neon", text: "Gemini Neon (gemini-4-neon — cân bằng, gói trả phí)" }),
+      el("option", { value: "carbon", text: "Gemini Carbon (gemini-4-carbon — suy luận sâu nhất)" }),
+      el("option", { value: "argon", text: "Gemini Argon (gemini-4-argon — hiệu quả)" }),
     ]);
     modelSelect.value = defaultAlias;
 
