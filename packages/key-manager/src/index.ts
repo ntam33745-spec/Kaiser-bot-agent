@@ -526,6 +526,8 @@ export class ApiKeyRotationEngine {
             this.baseCooldownMs,
             this.maxCooldownMs,
           );
+          // Keep Google's real error text so the operator can see WHY it failed
+          classified.message = `${classified.message} | ${text.replace(/\s+/g, " ").slice(0, 300)}`;
           lastError = classified;
           this.markFailure(record.id, classified);
           if (!classified.shouldRotateKey) {
