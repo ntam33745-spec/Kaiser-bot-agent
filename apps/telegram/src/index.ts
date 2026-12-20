@@ -43,7 +43,7 @@ const HELP_TEXT = [
   "/start — Welcome & authorization check",
   "/help — List all commands",
   "/status — Agent, model & API key health summary",
-  "/models [alias] — View or switch default Gemini alias (helium|angon|carbon)",
+  "/models [alias] — View or switch default Gemini alias (helium|neon|carbon|argon)",
   "/keys — View masked API key pool health (max 100)",
   "/tasks — List recent tasks & verification status",
   "/resume <task_id> — Resume a paused/failed task from checkpoint",
@@ -135,7 +135,7 @@ export async function handleTelegramUpdate(
         break;
       }
       case "/models": {
-        if (arg && ["helium", "angon", "carbon"].includes(arg.toLowerCase())) {
+        if (arg && ["helium", "neon", "carbon", "argon"].includes(arg.toLowerCase())) {
           const alias = arg.toLowerCase() as ModelAlias;
           const updated = deps.models.updateModel(alias, { isDefault: true, enabled: true });
           reply = `Default model switched to ${updated.displayName} (${updated.modelId}).`;
