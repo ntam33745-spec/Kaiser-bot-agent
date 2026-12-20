@@ -1,0 +1,25 @@
+name: KAISER CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run KAISER core tests
+        run: node --experimental-strip-types --test tests/kaiser-core.test.ts
+      - name: Validate Python runner syntax
+        run: python3 -m py_compile runtimes/python/runner.py
