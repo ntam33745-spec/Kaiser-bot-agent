@@ -35,7 +35,7 @@ import { SkillsRuntime } from "../../../packages/skills-runtime/src/index.ts";
 import { SubAgentRuntime } from "../../../packages/subagents/src/index.ts";
 import { ToolRuntime, registerCoreTools } from "../../../packages/tool-runtime/src/index.ts";
 import { GitHubActionsRuntimeClient } from "../../../runtimes/github-actions/client.ts";
-import { handleTelegramUpdate, sendTelegramMessage, type TelegramUpdate } from "../../telegram/src/index.ts";
+import { handleTelegramUpdate, type TelegramUpdate } from "../../telegram/src/index.ts";
 import { InMemoryKaiserStore, PostgresKaiserStore, type KaiserStore } from "./pg-store.ts";
 import {
   SessionStore,
@@ -442,9 +442,7 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
         fetchImpl,
       });
       await store.syncApiKeys(keyManager.exportRecords());
-      if (result.handled && result.reply && update.message?.chat?.id && botToken) {
-        await sendTelegramMessage(botToken, update.message.chat.id, result.reply, fetchImpl);
-      }
+      // handleTelegramUpdate already sends the reply; sending again caused duplicates
       sendJson(res, 200, { ok: true, handled: result.handled }, secHeaders);
       return;
     }
