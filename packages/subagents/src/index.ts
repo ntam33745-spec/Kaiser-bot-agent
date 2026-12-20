@@ -12,7 +12,7 @@ export interface SubAgentProfile {
   displayName: string;
   mission: string;
   permissions: PermissionLevel[];
-  preferredModelAlias: "helium" | "angon" | "carbon";
+  preferredModelAlias: "helium" | "neon" | "carbon" | "argon";
   activeTaskIds: string[];
   enabled: boolean;
 }
@@ -32,7 +32,7 @@ export const INITIAL_SUBAGENTS: SubAgentProfile[] = [
     displayName: "Architect Agent",
     mission: "Analyze repository architecture, identify incomplete components, and produce DAG plans.",
     permissions: ["read", "network"],
-    preferredModelAlias: "angon",
+    preferredModelAlias: "carbon",
     activeTaskIds: [],
     enabled: true,
   },
@@ -50,7 +50,7 @@ export const INITIAL_SUBAGENTS: SubAgentProfile[] = [
     displayName: "Debugger Agent",
     mission: "Diagnose failures, trace root causes, and produce minimal targeted fixes.",
     permissions: ["read", "write", "dispatch"],
-    preferredModelAlias: "angon",
+    preferredModelAlias: "carbon",
     activeTaskIds: [],
     enabled: true,
   },
@@ -77,7 +77,7 @@ export const INITIAL_SUBAGENTS: SubAgentProfile[] = [
     displayName: "Reviewer Agent",
     mission: "Review changes for correctness, security boundaries, secret hygiene, and completeness.",
     permissions: ["read"],
-    preferredModelAlias: "angon",
+    preferredModelAlias: "carbon",
     activeTaskIds: [],
     enabled: true,
   },
