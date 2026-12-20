@@ -165,8 +165,42 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
   }
 
   const savedModels = await store.loadModels();
+  // Models saved in the DB override defaults. Reconcile them with the current 4-model lineup:
+  // drop the retired "angon" alias, add missing aliases, and replace gemini-2.5-* / 3.x IDs
+  // (Google returns HTTP 404 for them on new accounts) with the current default of that alias.
+  const defaultsByAlias = new Map(createDefaultModels(env).map((d) => [d.alias, d]));
+  const reconciled: typeof savedModels = [];
+  for (const m of savedModels) {
+    const d = defaultsByAlias.get(m.alias);
+    if (!d) continue; // e.g. legacy "angon"
+    if (/^gemini-(2|3)\./.test(m.modelId)) {
+      m.modelId = d.modelId;
+      m.timeoutMs = d.timeoutMs;
+      m.maxOutputTokens = d.maxOutputTokens;
+      m.fallbackAlias = d.fallbackAlias;
+      await store.saveModel(m);
+    }
+    reconciled.push(m);
+  }
+  if (savedModels.length > 0) {
+    for (const d of defaultsByAlias.values()) {
+      if (!reconciled.some((m) => m.alias === d.alias)) {
+        d.isDefault = false;
+        reconciled.push(d);
+        await store.saveModel(d);
+      }
+    }
+    if (!reconciled.some((m) => m.isDefault && m.enabled)) {
+      const h = reconciled.find((m) => m.alias === "helium");
+      if (h) {
+        h.isDefault = true;
+        await store.saveModel(h);
+      }
+    }
+  }
+
   const models = new GeminiModelProvider({
-    models: savedModels.length > 0 ? savedModels : createDefaultModels(env),
+    models: reconciled.length > 0 ? reconciled : createDefaultModels(env),
     keyManager,
     masterSecret,
     logger,
@@ -507,7 +541,7 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
           promptVersion = saved.version;
         }
 
-        if (body.defaultModel && ["helium", "angon", "carbon"].includes(body.defaultModel)) {
+        if (body.defaultModel && ["helium", "neon", "carbon", "argon"].includes(body.defaultModel)) {
           const updated = models.updateModel(body.defaultModel, { isDefault: true, enabled: true });
           for (const m of models.listModels()) {
             await store.saveModel(m);
@@ -707,7 +741,7 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
         );
         return;
       }
-      const modelMatch = pathname.match(/^\/api\/models\/(helium|angon|carbon)$/);
+      const modelMatch = pathname.match(/^\/api\/models\/(helium|neon|carbon|argon)$/);
       if (modelMatch && method === "PATCH") {
         const alias = modelMatch[1] as ModelAlias;
         const body = await readJsonBody<Record<string, unknown>>(req);
@@ -716,7 +750,7 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
         sendJson(res, 200, { model: updated }, secHeaders);
         return;
       }
-      const modelCheckMatch = pathname.match(/^\/api\/models\/(helium|angon|carbon)\/check$/);
+      const modelCheckMatch = pathname.match(/^\/api\/models\/(helium|neon|carbon|argon)\/check$/);
       if (modelCheckMatch && method === "POST") {
         const result = await models.checkModelAvailability(modelCheckMatch[1] as ModelAlias);
         sendJson(res, 200, result, secHeaders);
