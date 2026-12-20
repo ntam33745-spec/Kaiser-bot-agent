@@ -1,0 +1,42 @@
+name: KAISER Repository Recovery Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Repository operation mode"
+        required: true
+        default: "audit"
+        type: choice
+        options:
+          - audit
+          - verify_docs
+
+permissions:
+  contents: read
+
+jobs:
+  repo-ops:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate repository recovery audit
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(".").resolve()
+          docs = ["PROJECT_ANALYSIS.md", "RECOVERY_PLAN.md", "IMPLEMENTATION_STATUS.md", "ARCHITECTURE.md"]
+          found_docs = {d: (root / "docs" / d).is_file() or (root / d).is_file() for d in docs}
+          manifests = [str(p.relative_to(root)) for p in root.rglob("*") if p.name in {"package.json", "wrangler.toml", "build.gradle.kts", "pyproject.toml"} and ".git" not in p.parts and "node_modules" not in p.parts]
+          report = {"mode": os.environ["MODE"], "manifests": sorted(manifests), "recovery_docs": found_docs}
+          pathlib.Path("kaiser-repo-audit.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+          PY
+      - name: Upload audit artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaiser-repo-audit-${{ github.run_id }}
+          path: kaiser-repo-audit.json
+          retention-days: 7

@@ -1,0 +1,47 @@
+name: KAISER Python Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_path:
+        description: "Allowlisted relative path to a .py script inside workspace"
+        required: true
+        type: string
+      args_json:
+        description: "JSON array of safe string arguments"
+        required: false
+        default: "[]"
+        type: string
+      timeout_sec:
+        description: "Timeout in seconds (5-300)"
+        required: false
+        default: "60"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  execute-python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run isolated Python task
+        env:
+          KAISER_WORKSPACE: ${{ github.workspace }}
+          KAISER_SCRIPT_PATH: ${{ inputs.script_path }}
+          KAISER_SCRIPT_ARGS_JSON: ${{ inputs.args_json }}
+          KAISER_TIMEOUT_SEC: ${{ inputs.timeout_sec }}
+          KAISER_OUTPUT_JSON: kaiser-python-report.json
+        run: python3 -I runtimes/python/runner.py
+      - name: Upload execution report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaiser-python-report-${{ github.run_id }}
+          path: kaiser-python-report.json
+          retention-days: 7

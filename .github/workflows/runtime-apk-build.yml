@@ -1,0 +1,59 @@
+name: KAISER Android APK Build Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Build variant (debug or release)"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+      project_dir:
+        description: "Relative path to Android Gradle project root"
+        required: false
+        default: "."
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Validate project directory
+        env:
+          PROJECT_DIR: ${{ inputs.project_dir }}
+        run: |
+          if [[ "$PROJECT_DIR" == /* || "$PROJECT_DIR" == *".."* ]]; then
+            echo "Invalid project_dir"
+            exit 1
+          fi
+          test -f "$PROJECT_DIR/gradlew"
+      - name: Build Android APK
+        env:
+          PROJECT_DIR: ${{ inputs.project_dir }}
+          VARIANT: ${{ inputs.variant }}
+        run: |
+          chmod +x "$PROJECT_DIR/gradlew"
+          if [ "$VARIANT" = "release" ]; then
+            (cd "$PROJECT_DIR" && ./gradlew :app:assembleRelease --no-daemon)
+          else
+            (cd "$PROJECT_DIR" && ./gradlew :app:assembleDebug --no-daemon)
+          fi
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaiser-apk-${{ inputs.variant }}-${{ github.run_id }}
+          path: "${{ inputs.project_dir }}/app/build/outputs/apk/**/*.apk"
+          retention-days: 7

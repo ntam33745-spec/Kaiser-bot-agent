@@ -1,0 +1,72 @@
+name: KAISER File Processing Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Allowlisted file operation"
+        required: true
+        type: choice
+        options:
+          - validate_json
+          - inventory_tree
+          - scan_todos
+      target_dir:
+        description: "Relative workspace directory"
+        required: false
+        default: "."
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  process-files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Execute allowlisted file operation
+        env:
+          OP: ${{ inputs.operation }}
+          TARGET_DIR: ${{ inputs.target_dir }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+          root = pathlib.Path(".").resolve()
+          target = (root / os.environ["TARGET_DIR"]).resolve()
+          if target != root and root not in target.parents:
+              raise SystemExit("target_dir escapes repository root")
+          op = os.environ["OP"]
+          report = {"operation": op, "target": str(target.relative_to(root)), "items": []}
+          skip = {".git", "node_modules", ".wrangler", "build"}
+          for p in sorted(target.rglob("*")):
+              if any(part in skip for part in p.parts) or not p.is_file():
+                  continue
+              rel = str(p.relative_to(root))
+              if op == "inventory_tree":
+                  report["items"].append({"path": rel, "bytes": p.stat().st_size})
+              elif op == "validate_json" and p.suffix == ".json":
+                  try:
+                      json.loads(p.read_text(encoding="utf-8"))
+                      report["items"].append({"path": rel, "valid": True})
+                  except Exception as exc:
+                      report["items"].append({"path": rel, "valid": False, "error": str(exc)})
+              elif op == "scan_todos" and p.stat().st_size < 200_000:
+                  try:
+                      for idx, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                          if "TODO" in line or "FIXME" in line:
+                              report["items"].append({"path": rel, "line": idx, "text": line.strip()[:160]})
+                  except Exception:
+                      pass
+          pathlib.Path("kaiser-file-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+          PY
+      - name: Upload file report
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaiser-file-report-${{ github.run_id }}
+          path: kaiser-file-report.json
+          retention-days: 7
