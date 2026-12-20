@@ -206,7 +206,7 @@ test("GeminiModelProvider auto-switches on HTTP 503 without degrading API keys a
       url,
       systemInstruction: parsed?.systemInstruction?.parts?.[0]?.text,
     });
-    if (url.includes("gemini-2.5-flash:")) {
+    if (url.includes("gemini-helium:")) {
       return new Response(
         JSON.stringify({ error: { code: 503, message: "The model is overloaded. Please try again later." } }),
         { status: 503, headers: { "Content-Type": "application/json" } },
@@ -243,7 +243,7 @@ test("GeminiModelProvider auto-switches on HTTP 503 without degrading API keys a
     dedupeKey: "req-1",
   });
 
-  assert.equal(first.alias, "carbon");
+  assert.equal(first.alias, "argon");
   assert.equal(first.switchedFrom, "helium");
   assert.equal(first.usedFallback, true);
   assert.equal(first.systemPromptApplied, true);
@@ -262,7 +262,7 @@ test("GeminiModelProvider auto-switches on HTTP 503 without degrading API keys a
     messages: [{ role: "user", text: "Second call" }],
     dedupeKey: "req-2",
   });
-  assert.equal(second.alias, "carbon");
+  assert.equal(second.alias, "argon");
   assert.equal(calls.length - callsBeforeSecond, 1);
   assert.ok(provider.getModelHealth().find((m) => m.alias === "helium")?.inCooldown);
 });
