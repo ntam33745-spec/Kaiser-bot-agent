@@ -1,0 +1,43 @@
+# Render Blueprint for KAISER
+# Upload the contents of this folder to GitHub, then click "New +" -> "Blueprint" on Render.
+services:
+  - type: web
+    name: kaiser-bot
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: KAISER_MASTER_ENCRYPTION_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: kaiser-db
+          property: connectionString
+      - key: GEMINI_HELIUM_MODEL_ID
+        value: gemini-2.5-flash
+      - key: GEMINI_ANGON_MODEL_ID
+        value: gemini-2.5-pro
+      - key: GEMINI_CARBON_MODEL_ID
+        value: gemini-2.5-flash-lite
+      # Optional: uncomment if you want a fixed Admin Bearer token instead of the first-run web password setup
+      # - key: KAISER_ADMIN_TOKEN
+      #   sync: false
+      # Optional: preset Telegram or GitHub vars (or configure Bot Token directly in the web UI after deploy)
+      # - key: TELEGRAM_BOT_TOKEN
+      #   sync: false
+      # - key: TELEGRAM_ALLOWED_USER_IDS
+      #   sync: false
+      # - key: GITHUB_TOKEN
+      #   sync: false
+      # - key: GITHUB_ALLOWED_REPOS
+      #   sync: false
+
+databases:
+  - name: kaiser-db
+    plan: free
+    databaseName: kaiser
+    user: kaiser_user

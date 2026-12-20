@@ -1,0 +1,28 @@
+{
+  "name": "kaiser-platform",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "KAISER — Autonomous Multi-Model AI Agent Harness (Render Node.js Server, Web Bot Studio, Telegram Bot, PostgreSQL, Gemini 503 Auto-Failover)",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "start": "node --experimental-strip-types apps/server/src/index.ts",
+    "dev": "node --experimental-strip-types --watch apps/server/src/index.ts",
+    "test": "node --experimental-strip-types --test tests/kaiser-core.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "pg": "^8.14.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/pg": "^8.11.11",
+    "typescript": "^5.8.0"
+  }
+}

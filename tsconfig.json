@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "isolatedModules": true,
+    "lib": ["ES2022", "WebWorker"],
+    "types": ["@cloudflare/workers-types"]
+  },
+  "include": [
+    "packages/**/*.ts",
+    "apps/gateway/src/**/*.ts",
+    "apps/telegram/src/**/*.ts",
+    "runtimes/github-actions/**/*.ts"
+  ],
+  "exclude": ["node_modules", "apps/dashboard"]
+}

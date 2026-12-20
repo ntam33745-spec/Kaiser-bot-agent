@@ -1,0 +1,10 @@
+node_modules
+.env
+.env.*
+!.env.example
+.git
+dist
+__pycache__
+*.pyc
+tests
+docs
