@@ -19,6 +19,60 @@ export interface ToolSpec {
   maxRetries: number;
   requiredArgs: string[];
   outputSummary: string;
+  /** JSON-schema subset describing the arguments. Declared natively to Gemini Function Calling. */
+  parameters?: ToolParameters;
+  riskLevel?: "low" | "medium" | "high";
+  /** When true (or riskLevel === "high") the call is refused unless ctx.requestApproval resolves true. */
+  requiresApproval?: boolean;
+}
+
+export type ToolParamType = "string" | "number" | "integer" | "boolean" | "array";
+
+export interface ToolParamSchema {
+  type: ToolParamType;
+  description?: string;
+  enum?: string[];
+  items?: { type: "string" | "number" | "integer" | "boolean" };
+}
+
+export interface ToolParameters {
+  type: "object";
+  properties: Record<string, ToolParamSchema>;
+  required?: string[];
+}
+
+/** Validates model-generated arguments against the registered schema. Returns an error string or null. */
+export function validateToolArgs(spec: ToolSpec, args: Record<string, unknown>): string | null {
+  const schema = spec.parameters;
+  if (!schema) return null;
+  for (const req of schema.required ?? []) {
+    if (args[req] === undefined || args[req] === null) return `Missing required argument "${req}"`;
+  }
+  for (const [key, def] of Object.entries(schema.properties)) {
+    const v = args[key];
+    if (v === undefined || v === null) continue;
+    const ok =
+      def.type === "string" ? typeof v === "string"
+      : def.type === "number" ? typeof v === "number" && Number.isFinite(v)
+      : def.type === "integer" ? typeof v === "number" && Number.isInteger(v)
+      : def.type === "boolean" ? typeof v === "boolean"
+      : Array.isArray(v) && v.every((x) => !def.items || typeof x === def.items.type || (def.items.type === "integer" && Number.isInteger(x)));
+    if (!ok) return `Argument "${key}" must be of type ${def.type}`;
+    if (def.enum && typeof v === "string" && !def.enum.includes(v)) {
+      return `Argument "${key}" must be one of: ${def.enum.join(", ")}`;
+    }
+  }
+  return null;
+}
+
+export interface GeminiFunctionDeclaration {
+  name: string;
+  description: string;
+  parameters?: {
+    type: "OBJECT";
+    properties: Record<string, Record<string, unknown>>;
+    required?: string[];
+  };
 }
 
 export interface ToolContext {
@@ -26,6 +80,8 @@ export interface ToolContext {
   grantedPermissions: Set<PermissionLevel>;
   workspaceRoot: string;
   abortSignal?: AbortSignal;
+  /** Human/policy approval hook for high-risk tools. Absent => high-risk tools are refused. */
+  requestApproval?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>;
 }
 
 export interface ToolResult {
@@ -86,6 +142,49 @@ export class ToolRuntime {
     return this.tools.has(name);
   }
 
+  getSpec(name: string): ToolSpec | undefined {
+    const t = this.tools.get(name);
+    return t ? structuredClone(t.spec) : undefined;
+  }
+
+  /** Attach / replace the argument schema of an already registered tool. */
+  setSpecExtras(name: string, extras: Partial<Pick<ToolSpec, "parameters" | "riskLevel" | "requiresApproval">>): void {
+    const t = this.tools.get(name);
+    if (!t) throw new Error(`Cannot extend unknown tool: ${name}`);
+    t.spec = { ...t.spec, ...structuredClone(extras) };
+  }
+
+  /**
+   * Native Gemini function declarations, limited to tools the caller's permissions allow.
+   * Tools the caller cannot run are never shown to the model.
+   */
+  functionDeclarations(granted: Set<PermissionLevel>): GeminiFunctionDeclaration[] {
+    const maxGranted = Math.max(0, ...[...granted].map((p) => PERMISSION_RANK[p]));
+    const out: GeminiFunctionDeclaration[] = [];
+    for (const { spec } of this.tools.values()) {
+      if (PERMISSION_RANK[spec.permissionLevel] > maxGranted) continue;
+      const params = spec.parameters;
+      const decl: GeminiFunctionDeclaration = { name: spec.name, description: spec.description };
+      if (params && Object.keys(params.properties).length > 0) {
+        decl.parameters = {
+          type: "OBJECT",
+          properties: Object.fromEntries(
+            Object.entries(params.properties).map(([k, d]) => {
+              const g: Record<string, unknown> = { type: d.type.toUpperCase() };
+              if (d.description) g.description = d.description;
+              if (d.enum) g.enum = d.enum;
+              if (d.type === "array") g.items = { type: (d.items?.type ?? "string").toUpperCase() };
+              return [k, g];
+            }),
+          ),
+          required: params.required,
+        };
+      }
+      out.push(decl);
+    }
+    return out;
+  }
+
   async invoke(
     name: string,
     args: Record<string, unknown>,
@@ -126,6 +225,33 @@ export class ToolRuntime {
       }
     }
 
+    const schemaError = validateToolArgs(entry.spec, args);
+    if (schemaError) {
+      return {
+        ok: false,
+        toolName: name,
+        error: `Invalid arguments for tool "${name}": ${schemaError}`,
+        durationMs: Date.now() - start,
+      };
+    }
+
+    if (entry.spec.requiresApproval || entry.spec.riskLevel === "high") {
+      let approved = false;
+      try {
+        approved = ctx.requestApproval ? await ctx.requestApproval(name, args) : false;
+      } catch {
+        approved = false;
+      }
+      if (!approved) {
+        return {
+          ok: false,
+          toolName: name,
+          error: `Tool "${name}" is high-risk and requires explicit approval, which was not granted`,
+          durationMs: Date.now() - start,
+        };
+      }
+    }
+
     const attempts = Math.max(1, entry.spec.maxRetries + 1);
     let lastError = "Unknown tool error";
 
@@ -139,11 +265,21 @@ export class ToolRuntime {
         };
       }
       try {
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          const timer = setTimeout(() => reject(new Error(`Tool timeout (${entry.spec.timeoutMs}ms)`)), entry.spec.timeoutMs);
-          ctx.abortSignal?.addEventListener("abort", () => clearTimeout(timer), { once: true });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let onAbort: (() => void) | undefined;
+        const guard = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Tool timeout (${entry.spec.timeoutMs}ms)`)), entry.spec.timeoutMs);
+          onAbort = () => reject(new Error("Tool invocation cancelled"));
+          ctx.abortSignal?.addEventListener("abort", onAbort, { once: true });
         });
-        const data = await Promise.race([entry.handler(args, ctx), timeoutPromise]);
+        let data: unknown;
+        try {
+          data = await Promise.race([entry.handler(args, ctx), guard]);
+        } finally {
+          clearTimeout(timer);
+          if (onAbort) ctx.abortSignal?.removeEventListener("abort", onAbort);
+          guard.catch(() => undefined);
+        }
         return {
           ok: true,
           toolName: name,
@@ -164,7 +300,7 @@ export class ToolRuntime {
   }
 }
 
-export function registerCoreTools(
+function registerCoreToolsBase(
   runtime: ToolRuntime,
   ports: {
     files: WorkspaceFilePort;
@@ -377,4 +513,27 @@ export function registerCoreTools(
       return ports.delegateSubAgent(role, instruction);
     },
   );
+}
+
+const S = (description: string): ToolParamSchema => ({ type: "string", description });
+
+/** Registers the built-in tools and attaches native function-calling schemas + risk metadata. */
+export function registerCoreTools(
+  runtime: ToolRuntime,
+  ports: Parameters<typeof registerCoreToolsBase>[1],
+): void {
+  registerCoreToolsBase(runtime, ports);
+  const ext = (name: string, properties: Record<string, ToolParamSchema>, required: string[], extra: Partial<ToolSpec> = {}) => {
+    if (runtime.hasTool(name)) runtime.setSpecExtras(name, { parameters: { type: "object", properties, required }, ...extra });
+  };
+  ext("file_reader", { path: S("Relative path inside the workspace") }, ["path"], { riskLevel: "low" });
+  ext("file_writer", { path: S("Relative path inside the workspace"), content: S("UTF-8 file content") }, ["path", "content"], { riskLevel: "medium" });
+  ext("file_search", { query: S("Text to search for (max 128 chars)") }, ["query"], { riskLevel: "low" });
+  ext("python_executor", { scriptPath: S("Approved script path"), args: { type: "array", items: { type: "string" }, description: "Up to 16 string arguments" } }, ["scriptPath"], { riskLevel: "high", requiresApproval: true });
+  ext("github_repo_reader", { repository: S("owner/name of an allowlisted repository"), path: S("File path"), ref: S("Branch, tag or SHA") }, ["repository", "path"], { riskLevel: "low" });
+  ext("github_repo_writer", { repository: S("owner/name"), path: S("File path"), content: S("New file content"), message: S("Commit message") }, ["repository", "path", "content", "message"], { riskLevel: "high", requiresApproval: true });
+  ext("github_actions_dispatcher", { repository: S("owner/name"), workflow: S("Workflow file name") }, ["repository", "workflow"], { riskLevel: "high", requiresApproval: true });
+  ext("apk_builder", { repository: S("owner/name"), ref: S("Git ref, default main"), variant: { type: "string", enum: ["debug", "release"], description: "Build variant" } }, ["repository"], { riskLevel: "high", requiresApproval: true });
+  ext("skill_loader", { name: S("Skill name") }, ["name"], { riskLevel: "low" });
+  ext("sub_agent_dispatcher", { role: S("Sub-agent role"), instruction: S("Bounded instruction (max 4000 chars)") }, ["role", "instruction"], { riskLevel: "medium" });
 }
