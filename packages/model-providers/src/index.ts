@@ -25,6 +25,45 @@ export interface GenerationMessage {
   text: string;
 }
 
+/** One part of a Gemini Content (text, native functionCall or functionResponse). */
+export interface ContentPart {
+  text?: string;
+  thought?: boolean;
+  functionCall?: { name: string; args?: Record<string, unknown> };
+  functionResponse?: { name: string; response: Record<string, unknown> };
+  [extra: string]: unknown;
+}
+
+export interface ContentMessage {
+  role: "user" | "model";
+  parts: ContentPart[];
+}
+
+export interface FunctionCallRequest {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface FunctionDeclarationInput {
+  name: string;
+  description: string;
+  parameters?: unknown;
+}
+
+export interface ContentRequest {
+  alias?: ModelAlias;
+  systemPrompt: string;
+  contents: ContentMessage[];
+  tools?: FunctionDeclarationInput[];
+  toolMode?: "AUTO" | "ANY" | "NONE";
+  temperature?: number;
+  maxOutputTokens?: number;
+  maxContextChars?: number;
+  dedupeKey?: string;
+  /** Cancels the in-flight request (propagated from the user / task timeout). */
+  signal?: AbortSignal;
+}
+
 export interface GenerationRequest {
   alias?: ModelAlias;
   systemPrompt: string;
@@ -71,6 +110,10 @@ export interface GenerationResult {
   failoverReason: string | null;
   failoverEvents: ModelFailoverEvent[];
   systemPromptApplied: boolean;
+  /** Native Gemini function calls requested by the model (empty for plain answers). */
+  functionCalls: FunctionCallRequest[];
+  /** Raw model parts, to be echoed back unchanged in the next request (keeps thought signatures). */
+  modelParts: ContentPart[];
 }
 
 export class ProviderHttpError extends Error {
@@ -151,6 +194,23 @@ export function trimContextMessages(
     if (total + m.text.length > maxChars && kept.length > 0) break;
     kept.unshift(m);
     total += m.text.length;
+  }
+  return kept;
+}
+
+export function trimContents(contents: ContentMessage[], maxChars = 40_000): ContentMessage[] {
+  let total = 0;
+  let start = contents.length;
+  for (let i = contents.length - 1; i >= 0; i -= 1) {
+    const size = JSON.stringify(contents[i]).length;
+    if (total + size > maxChars && start < contents.length) break;
+    total += size;
+    start = i;
+  }
+  let kept = contents.slice(start);
+  // A request must open with a user text turn, never with an orphaned function response / model turn.
+  while (kept.length > 1 && !(kept[0]!.role === "user" && kept[0]!.parts.some((p) => typeof p.text === "string"))) {
+    kept = kept.slice(1);
   }
   return kept;
 }
@@ -343,9 +403,19 @@ export class GeminiModelProvider {
   }
 
   async generate(req: GenerationRequest): Promise<GenerationResult> {
+    const result = await this.generateContent({
+      ...req,
+      contents: req.messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
+    });
+    if (!result.text) throw new Error("Malformed response: empty candidate text");
+    return result;
+  }
+
+  /** Full-featured generation: native Function Calling, cancellation, model failover and key rotation. */
+  async generateContent(req: ContentRequest): Promise<GenerationResult> {
     const requestedAlias = req.alias ?? this.getDefaultModel().alias;
     const chain = this.resolveFallbackChain(requestedAlias);
-    const trimmedMessages = trimContextMessages(req.messages, req.maxContextChars ?? 40_000);
+    const trimmedContents = trimContents(req.contents, req.maxContextChars ?? 40_000);
     const trimmedSystemPrompt = req.systemPrompt.trim();
     const failoverEvents: ModelFailoverEvent[] = [];
     let lastErr: unknown;
@@ -354,6 +424,7 @@ export class GeminiModelProvider {
 
     for (let i = 0; i < chain.length; i += 1) {
       const cfg = chain[i]!;
+      if (req.signal?.aborted) throw new Error("Generation cancelled");
       const startMs = Date.now();
       const scopedDedupeKey = req.dedupeKey ? `${req.dedupeKey}:${cfg.alias}` : undefined;
       try {
@@ -366,15 +437,16 @@ export class GeminiModelProvider {
           async (apiKey) => {
             const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.modelId)}:generateContent`;
             const body: Record<string, unknown> = {
-              contents: trimmedMessages.map((m) => ({
-                role: m.role,
-                parts: [{ text: m.text }],
-              })),
+              contents: trimmedContents,
               generationConfig: {
                 temperature: req.temperature ?? cfg.temperature,
                 maxOutputTokens: req.maxOutputTokens ?? cfg.maxOutputTokens,
               },
             };
+            if (req.tools && req.tools.length > 0) {
+              body.tools = [{ functionDeclarations: req.tools }];
+              body.toolConfig = { functionCallingConfig: { mode: req.toolMode ?? "AUTO" } };
+            }
             if (trimmedSystemPrompt) {
               body.systemInstruction = { parts: [{ text: trimmedSystemPrompt }] };
             }
@@ -385,29 +457,34 @@ export class GeminiModelProvider {
                 "x-goog-api-key": apiKey,
               },
               body: JSON.stringify(body),
-              signal: AbortSignal.timeout(cfg.timeoutMs),
+              signal: req.signal
+                ? AbortSignal.any([AbortSignal.timeout(cfg.timeoutMs), req.signal])
+                : AbortSignal.timeout(cfg.timeoutMs),
             });
             if (!response.ok) {
               const errText = await response.text();
               throw new ProviderHttpError(response.status, errText);
             }
             const json = (await response.json()) as {
-              candidates?: Array<{
-                content?: { parts?: Array<{ text?: string }> };
-              }>;
+              candidates?: Array<{ content?: { parts?: ContentPart[] } }>;
               usageMetadata?: {
                 promptTokenCount?: number;
                 candidatesTokenCount?: number;
                 totalTokenCount?: number;
               };
             };
-            const text =
-              json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-            if (!text) {
+            const parts = json.candidates?.[0]?.content?.parts ?? [];
+            const text = parts.map((p) => (typeof p.text === "string" && !p.thought ? p.text : "")).join("");
+            const functionCalls: FunctionCallRequest[] = parts
+              .filter((p) => p.functionCall && typeof p.functionCall.name === "string")
+              .map((p) => ({ name: p.functionCall!.name, args: p.functionCall!.args ?? {} }));
+            if (!text && functionCalls.length === 0) {
               throw new Error("Malformed response: empty candidate text");
             }
             return {
               text,
+              functionCalls,
+              modelParts: parts,
               usage: {
                 promptTokens: json.usageMetadata?.promptTokenCount ?? 0,
                 candidateTokens: json.usageMetadata?.candidatesTokenCount ?? 0,
@@ -455,6 +532,8 @@ export class GeminiModelProvider {
           modelId: cfg.modelId,
           keyId: result.keyId,
           text: result.value.text,
+          functionCalls: result.value.functionCalls,
+          modelParts: result.value.modelParts,
           usage: result.value.usage,
           latencyMs: Date.now() - startMs,
           usedFallback: cfg.alias !== requestedAlias,
@@ -464,6 +543,7 @@ export class GeminiModelProvider {
           systemPromptApplied: Boolean(trimmedSystemPrompt),
         };
       } catch (err) {
+        if (req.signal?.aborted) throw new Error("Generation cancelled");
         lastErr = err;
         const classified = err instanceof ProviderClassificationError ? err.classified : null;
         const msg = err instanceof Error ? err.message : String(err);
@@ -491,6 +571,80 @@ export class GeminiModelProvider {
       }
     }
 
+    throw lastErr instanceof Error ? lastErr : new Error("All Gemini model aliases failed");
+  }
+  /**
+   * Token streaming over SSE (`streamGenerateContent?alt=sse`). Yields text deltas as they arrive.
+   * Uses the same key rotation and model failover chain for establishing the connection.
+   */
+  async *streamText(req: GenerationRequest & { signal?: AbortSignal }): AsyncGenerator<{ delta: string }, { alias: ModelAlias; modelId: string; usage: TokenUsage }> {
+    const chain = this.resolveFallbackChain(req.alias ?? this.getDefaultModel().alias);
+    const contents = trimContents(req.messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] })), req.maxContextChars ?? 40_000);
+    let lastErr: unknown;
+    let yielded = false;
+    for (const cfg of chain) {
+      if (req.signal?.aborted) throw new Error("Generation cancelled");
+      try {
+        const conn = await this.keyManager.executeWithRotation(
+          { masterSecret: this.masterSecret, maxRetries: 3 },
+          async (apiKey) => {
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.modelId)}:streamGenerateContent?alt=sse`;
+            const body: Record<string, unknown> = {
+              contents,
+              generationConfig: { temperature: req.temperature ?? cfg.temperature, maxOutputTokens: req.maxOutputTokens ?? cfg.maxOutputTokens },
+            };
+            if (req.systemPrompt.trim()) body.systemInstruction = { parts: [{ text: req.systemPrompt.trim() }] };
+            const response = await this.fetchImpl(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+              body: JSON.stringify(body),
+              signal: req.signal ? AbortSignal.any([AbortSignal.timeout(cfg.timeoutMs), req.signal]) : AbortSignal.timeout(cfg.timeoutMs),
+            });
+            if (!response.ok || !response.body) throw new ProviderHttpError(response.status, await response.text());
+            return response.body;
+          },
+        );
+        const usage: TokenUsage = { promptTokens: 0, candidateTokens: 0, totalTokens: 0 };
+        const reader = conn.value.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nl: number;
+          while ((nl = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            if (!line.startsWith("data:")) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === "[DONE]") continue;
+            const chunk = JSON.parse(payload) as {
+              candidates?: Array<{ content?: { parts?: ContentPart[] } }>;
+              usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
+            };
+            const delta = (chunk.candidates?.[0]?.content?.parts ?? []).map((p) => (typeof p.text === "string" && !p.thought ? p.text : "")).join("");
+            if (chunk.usageMetadata) {
+              usage.promptTokens = chunk.usageMetadata.promptTokenCount ?? usage.promptTokens;
+              usage.candidateTokens = chunk.usageMetadata.candidatesTokenCount ?? usage.candidateTokens;
+              usage.totalTokens = chunk.usageMetadata.totalTokenCount ?? usage.totalTokens;
+            }
+            if (delta) {
+              yielded = true;
+              yield { delta };
+            }
+          }
+        }
+        this.totalUsage.promptTokens += usage.promptTokens;
+        this.totalUsage.candidateTokens += usage.candidateTokens;
+        this.totalUsage.totalTokens += usage.totalTokens;
+        return { alias: cfg.alias, modelId: cfg.modelId, usage };
+      } catch (err) {
+        if (req.signal?.aborted) throw new Error("Generation cancelled");
+        if (yielded) throw err; // never restart on another model after partial output was delivered
+        lastErr = err;
+      }
+    }
     throw lastErr instanceof Error ? lastErr : new Error("All Gemini model aliases failed");
   }
 }
