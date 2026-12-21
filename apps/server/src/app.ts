@@ -138,7 +138,7 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
   await store.init();
 
   const logger = new StructuredLogger(250);
-  const sessions = new SessionStore();
+  const sessions = new SessionStore(undefined, 100, masterSecret);
   const rateLimiter = new SlidingWindowRateLimiter(120, 60_000);
   const mcpRuntime = new McpRuntime();
   const skillsRuntime = new SkillsRuntime();
@@ -182,7 +182,10 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
 
   // Earlier provider errors (wrong model IDs, paid-tier-only models) may have left keys in cooldown
   // or auto-disabled. Give every key a clean slate on each start.
-  if (keyManager.resetHealth() > 0) {
+  if (typeof keyManager.resetHealth !== "function") {
+    // Mixed file versions (e.g. a partial upload): keep the server up and say what is wrong.
+    logger.error("server", "key-manager không có resetHealth(): hãy upload đồng bộ toàn bộ thư mục packages/");
+  } else if (keyManager.resetHealth() > 0) {
     await store.syncApiKeys(keyManager.exportRecords());
   }
 
@@ -353,6 +356,13 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
     return sess !== null;
   }
 
+  const googleClientId = (env.GOOGLE_CLIENT_ID ?? "").trim();
+  const googleAllowedEmails = new Set(
+    (env.KAISER_ALLOWED_GOOGLE_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
+  );
+  // Google sign-in is only offered when BOTH a client id and an explicit email allowlist exist.
+  const googleEnabled = googleClientId.length > 0 && googleAllowedEmails.size > 0;
+
   async function getAuthStatus() {
     const hasHash = Boolean((await store.getSetting(SETTING_ADMIN_HASH))?.value);
     const mode = envAdminToken ? "env-token" : hasHash ? "password" : "needs-claim";
@@ -362,6 +372,8 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
       persistenceMode: store.mode,
       ephemeralMasterKey,
       renderExternalUrl: (env.RENDER_EXTERNAL_URL ?? "").trim(),
+      googleEnabled,
+      googleClientId: googleEnabled ? googleClientId : "",
     };
   }
 
@@ -412,7 +424,7 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
       sendJson(
         res,
         200,
-        { status: "ok", service: "kaiser-render", version: "2.0.0", persistence: store.mode },
+        { status: "ok", service: "kaiser-render", version: "3.0.0", persistence: store.mode },
         secHeaders,
       );
       return;
@@ -469,6 +481,57 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
         return;
       }
       sendJson(res, 401, { error: "Mật khẩu hoặc Admin Token không đúng." }, secHeaders);
+      return;
+    }
+
+    // Google sign-in: verify the ID token with Google, then require the email to be allowlisted.
+    if (pathname === "/api/auth/google" && method === "POST") {
+      if (!googleEnabled) {
+        sendJson(res, 404, { error: "Đăng nhập Google chưa được cấu hình." }, secHeaders);
+        return;
+      }
+      const body = await readJsonBody<{ credential?: string }>(req);
+      const credential = typeof body.credential === "string" ? body.credential : "";
+      if (!credential || credential.length > 4096) {
+        sendJson(res, 400, { error: "Thiếu thông tin đăng nhập Google." }, secHeaders);
+        return;
+      }
+      let info: { aud?: string; iss?: string; email?: string; email_verified?: string | boolean; exp?: string } = {};
+      try {
+        const r = await fetchImpl(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (r.ok) info = (await r.json()) as typeof info;
+      } catch {
+        info = {};
+      }
+      const email = String(info.email ?? "").toLowerCase();
+      const valid =
+        info.aud === googleClientId &&
+        (info.iss === "accounts.google.com" || info.iss === "https://accounts.google.com") &&
+        String(info.email_verified) === "true" &&
+        Number(info.exp ?? 0) * 1000 > Date.now();
+      if (!valid || !googleAllowedEmails.has(email)) {
+        await store.writeAudit("google", "auth.google", "login", "denied", valid ? "email không nằm trong danh sách cho phép" : "token không hợp lệ");
+        sendJson(res, 401, { error: valid ? "Tài khoản Google này không được phép truy cập." : "Đăng nhập Google không hợp lệ." }, secHeaders);
+        return;
+      }
+      const sess = sessions.create(`google:${email}`);
+      await store.writeAudit(`google:${email}`, "auth.google", "login", "ok", "Google sign-in");
+      sendJson(res, 200, { token: sess.token, expiresAt: new Date(sess.expiresAtMs).toISOString(), email }, secHeaders);
+      return;
+    }
+
+    // Lets a device that cached its token check it is still valid without re-logging in.
+    if (pathname === "/api/auth/me" && method === "GET") {
+      const authHeader = String(req.headers.authorization ?? "");
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      const sess = token ? await sessions.verify(token) : null;
+      if (!sess) {
+        sendJson(res, 401, { error: "Phiên đăng nhập đã hết hạn." }, secHeaders);
+        return;
+      }
+      sendJson(res, 200, { actor: sess.actor, expiresAt: new Date(sess.expiresAtMs).toISOString() }, secHeaders);
       return;
     }
 
@@ -845,6 +908,10 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
         return;
       }
       if (pathname === "/api/keys/reset" && method === "POST") {
+        if (typeof keyManager.resetHealth !== "function") {
+          sendJson(res, 501, { error: "Phiên bản key-manager không hỗ trợ reset. Hãy upload đồng bộ toàn bộ project." }, secHeaders);
+          return;
+        }
         const changed = keyManager.resetHealth();
         await store.syncApiKeys(keyManager.exportRecords());
         sendJson(res, 200, { reset: changed, total: keyManager.count() }, secHeaders);

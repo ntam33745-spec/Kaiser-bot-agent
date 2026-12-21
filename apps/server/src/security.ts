@@ -2,13 +2,13 @@
  * Security utilities for the KAISER Render Node.js server:
  * - Salted scrypt password hashing & constant-time verification
  * - Timing-safe SHA-256 token & Telegram webhook secret checks
- * - Bounded in-memory session token manager (never stored in browser storage)
+ * - Signed (HMAC) session tokens that survive restarts, so a device can cache its login
  * - Strict CORS allowlist (never wildcard on authenticated routes)
  * - Per-IP sliding-window rate limiter
  * - Public HTTPS URL guard for Telegram webhook registration
  */
 
-import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 
 const scryptAsync = promisify(scryptCallback);
@@ -54,13 +54,30 @@ export class SessionStore {
   private readonly ttlMs: number;
   private readonly maxSessions: number;
 
-  constructor(ttlMs = 24 * 60 * 60 * 1000, maxSessions = 100) {
+  private readonly secret: string | null;
+  private readonly revoked = new Map<string, number>();
+
+  /**
+   * With a `secret`, tokens are stateless signed values (`ks1.<payload>.<hmac>`): a device that cached
+   * its token stays logged in across server restarts until the token expires.
+   */
+  constructor(ttlMs = 30 * 24 * 60 * 60 * 1000, maxSessions = 100, secret: string | null = null) {
     this.ttlMs = ttlMs;
     this.maxSessions = maxSessions;
+    this.secret = secret;
+  }
+
+  private sign(payload: string): string {
+    return createHmac("sha256", this.secret ?? "").update(payload).digest("base64url");
   }
 
   create(actor = "admin"): SessionEntry {
     this.prune();
+    if (this.secret) {
+      const expiresAtMs = Date.now() + this.ttlMs;
+      const payload = Buffer.from(JSON.stringify({ a: actor, e: expiresAtMs, n: generateOpaqueToken(8) })).toString("base64url");
+      return { token: `ks1.${payload}.${this.sign(payload)}`, actor, expiresAtMs };
+    }
     if (this.sessions.size >= this.maxSessions) {
       const oldestKey = this.sessions.keys().next().value;
       if (oldestKey) this.sessions.delete(oldestKey);
@@ -77,6 +94,21 @@ export class SessionStore {
   async verify(token: string): Promise<SessionEntry | null> {
     if (!token) return null;
     this.prune();
+    if (this.secret && token.startsWith("ks1.")) {
+      const [, payload, sig] = token.split(".");
+      if (!payload || !sig || this.revoked.has(token)) return null;
+      const expected = this.sign(payload);
+      const a = Buffer.from(sig);
+      const b = Buffer.from(expected);
+      if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+      try {
+        const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf-8")) as { a?: string; e?: number };
+        if (typeof data.e !== "number" || data.e <= Date.now()) return null;
+        return { token, actor: String(data.a ?? "admin"), expiresAtMs: data.e };
+      } catch {
+        return null;
+      }
+    }
     const direct = this.sessions.get(token);
     if (!direct) return null;
     const match = await timingSafeTokenEquals(token, direct.token);
@@ -84,6 +116,14 @@ export class SessionStore {
   }
 
   revoke(token: string): boolean {
+    if (this.secret && token.startsWith("ks1.")) {
+      this.revoked.set(token, Date.now());
+      if (this.revoked.size > 1000) {
+        const oldest = this.revoked.keys().next().value;
+        if (oldest !== undefined) this.revoked.delete(oldest);
+      }
+      return true;
+    }
     return this.sessions.delete(token);
   }
 
@@ -147,7 +187,7 @@ export function buildSecurityHeaders(origin?: string, allowedOrigin?: string): R
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
     "Content-Security-Policy":
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'",
+      "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'",
     Vary: "Origin",
   };
   const allowed = (allowedOrigin ?? "").trim();
