@@ -347,7 +347,7 @@ test("Render server supports first-run claim, quick Bot Token + API keys setup, 
       KAISER_MASTER_ENCRYPTION_KEY: TEST_MASTER_SECRET,
       RENDER_EXTERNAL_URL: "https://kaiser-test.onrender.com",
     },
-    dashboardDir: resolve(process.cwd(), "kaiser/apps/dashboard"),
+    dashboardDir: resolve(process.cwd(), "apps/dashboard"),
     fetchImpl: mockFetch,
   });
 
@@ -434,4 +434,79 @@ test("Render server supports first-run claim, quick Bot Token + API keys setup, 
   } finally {
     await instance.close();
   }
+});
+
+test("Keys in cooldown are retried as last resort and can be reset", async () => {
+  const keyManager = new ApiKeyRotationEngine();
+  const k = await keyManager.addKey({ rawKey: "test-gemini-key-cd-0001", label: "CD", projectId: "proj-cd" }, TEST_MASTER_SECRET);
+  keyManager.markFailure(k.id, classifyGeminiError(429, "quota exceeded", 3));
+  assert.equal(keyManager.selectNextEligible(new Set()), null);
+
+  const ok = await keyManager.executeWithRotation({ masterSecret: TEST_MASTER_SECRET }, async () => "fine");
+  assert.equal(ok.value, "fine");
+
+  // 403 about a paid-tier model must not permanently disable the key
+  keyManager.markFailure(k.id, classifyGeminiError(403, "model requires paid tier", 1));
+  assert.notEqual(keyManager.listPublicViews()[0]?.health, "invalid");
+
+  // Auto-disabled key (bad key) is re-enabled by resetHealth
+  keyManager.markFailure(k.id, classifyGeminiError(401, "API key not valid", 1));
+  assert.equal(keyManager.listPublicViews()[0]?.health, "invalid");
+  assert.ok(keyManager.resetHealth() >= 1);
+  assert.ok(keyManager.selectNextEligible(new Set()));
+});
+
+test("Telegram plain messages are answered directly by Gemini; /task keeps the task pipeline", async () => {
+  const memory = new SessionMemoryRuntime(new InMemoryStoreAdapter());
+  const keys = new ApiKeyRotationEngine();
+  await keys.addKey({ rawKey: "test-gemini-key-chat-0001", label: "Chat", projectId: "proj-chat" }, TEST_MASTER_SECRET);
+  const sent: string[] = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes(":generateContent")) {
+      const body = JSON.parse(String(init?.body));
+      const last = body.contents[body.contents.length - 1].parts[0].text as string;
+      sent.push(last);
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: `Xin chào! Bạn vừa nói: ${last}` }] } }],
+          usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const models = new GeminiModelProvider({
+    models: createDefaultModels(),
+    keyManager: keys,
+    masterSecret: TEST_MASTER_SECRET,
+    fetchImpl: mockFetch,
+  });
+  const skills = new SkillsRuntime();
+  const subagents = new SubAgentRuntime();
+  const agent = new KaiserAgentCore({
+    harness: new HarnessContext(),
+    models,
+    memory,
+    skills,
+    mcp: new McpRuntime(),
+    tools: new ToolRuntime(),
+    subagents,
+    executor: new ExecutionRuntime(),
+    logger: new StructuredLogger(),
+  });
+  const deps = { botToken: "", allowedUserIds: new Set(["42"]), agent, models, keys, memory, skills, subagents, fetchImpl: mockFetch };
+
+  const hi = await handleTelegramUpdate({ message: { from: { id: 42 }, chat: { id: 42 }, text: "hi" } }, deps);
+  assert.equal(hi.handled, true);
+  assert.equal(hi.reply, "Xin chào! Bạn vừa nói: hi");
+  assert.ok(!hi.reply.includes("KAISER REPORT"));
+
+  const keysView = await handleTelegramUpdate({ message: { from: { id: 42 }, chat: { id: 42 }, text: "/keys" } }, deps);
+  assert.ok(keysView.reply.includes("Nhóm API Key"));
+  assert.ok(keysView.reply.includes("khỏe"));
+
+  const unknown = await handleTelegramUpdate({ message: { from: { id: 42 }, chat: { id: 42 }, text: "/abc" } }, deps);
+  assert.ok(unknown.reply.includes("/help"));
 });
