@@ -25,6 +25,10 @@ services:
         value: gemini-4-carbon
       - key: GEMINI_ARGON_MODEL_ID
         value: gemini-4-argon
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: KAISER_ALLOWED_GOOGLE_EMAILS
+        sync: false
       # Optional: uncomment if you want a fixed Admin Bearer token instead of the first-run web password setup
       # - key: KAISER_ADMIN_TOKEN
       #   sync: false
