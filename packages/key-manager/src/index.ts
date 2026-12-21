@@ -96,10 +96,11 @@ export function classifyGeminiError(
       kind: lower.includes("quota") || lower.includes("resource_exhausted") ? "quota_exhausted" : "rate_limit",
       status,
       shouldRotateKey: true,
-      shouldSwitchModel: false,
-      cooldownMs: backoff,
+      // Gemini quotas are per model, so try another model instead of idling the whole key for long
+      shouldSwitchModel: true,
+      cooldownMs: Math.min(backoff, 60_000),
       disableKey: false,
-      message: "Provider quota or rate limit reached (HTTP 429 / RESOURCE_EXHAUSTED)",
+      message: "Đã hết hạn mức hoặc bị giới hạn tốc độ (HTTP 429 / RESOURCE_EXHAUSTED)",
     };
   }
   if (
@@ -116,7 +117,7 @@ export function classifyGeminiError(
       shouldSwitchModel: true,
       cooldownMs: 0,
       disableKey: false,
-      message: "Gemini model temporarily unavailable (HTTP 503) — switching model",
+      message: "Model Gemini tạm thời quá tải (HTTP 503) — đang chuyển sang model khác",
     };
   }
   if (status === 401) {
@@ -127,18 +128,25 @@ export function classifyGeminiError(
       shouldSwitchModel: false,
       cooldownMs: maxCooldownMs,
       disableKey: true,
-      message: "API key rejected (HTTP 401 Unauthorized)",
+      message: "API key bị từ chối (HTTP 401 — key không hợp lệ)",
     };
   }
   if (status === 403) {
+    // 403 is often model-specific (e.g. paid-tier-only model), so only disable the key
+    // when Google says the key itself is bad/suspended/leaked.
+    const keyItselfBad =
+      lower.includes("api key not valid") ||
+      lower.includes("api_key_invalid") ||
+      lower.includes("suspended") ||
+      lower.includes("leaked");
     return {
       kind: "permission_denied",
       status,
       shouldRotateKey: true,
-      shouldSwitchModel: false,
-      cooldownMs: maxCooldownMs,
-      disableKey: true,
-      message: "API key lacks required permission or billing access (HTTP 403)",
+      shouldSwitchModel: true,
+      cooldownMs: keyItselfBad ? maxCooldownMs : Math.min(backoff, 60_000),
+      disableKey: keyItselfBad,
+      message: "API key không đủ quyền hoặc model yêu cầu gói trả phí (HTTP 403)",
     };
   }
   if (status === 404 || lower.includes("model not found") || lower.includes("invalid model")) {
@@ -150,7 +158,7 @@ export function classifyGeminiError(
       shouldSwitchModel: true,
       cooldownMs: 0,
       disableKey: false,
-      message: "Configured model ID is invalid or unsupported by provider",
+      message: "Tên model không hợp lệ hoặc không được Gemini hỗ trợ (HTTP 404)",
     };
   }
   if (lower.includes("timeout") || lower.includes("abort")) {
@@ -161,7 +169,7 @@ export function classifyGeminiError(
       shouldSwitchModel: true,
       cooldownMs: Math.min(backoff, 30_000),
       disableKey: false,
-      message: "Upstream provider request timed out",
+      message: "Gemini phản hồi quá lâu (hết thời gian chờ)",
     };
   }
   if (status === null || (status >= 500 && status <= 599)) {
@@ -172,7 +180,7 @@ export function classifyGeminiError(
       shouldSwitchModel: true,
       cooldownMs: Math.min(backoff, 30_000),
       disableKey: false,
-      message: status ? `Upstream server error (HTTP ${status})` : "Network error reaching provider",
+      message: status ? `Lỗi máy chủ Gemini (HTTP ${status})` : "Không kết nối được tới Gemini",
     };
   }
   if (lower.includes("malformed") || lower.includes("json")) {
@@ -183,7 +191,7 @@ export function classifyGeminiError(
       shouldSwitchModel: false,
       cooldownMs: 0,
       disableKey: false,
-      message: "Malformed response payload from provider",
+      message: "Gemini trả về dữ liệu sai định dạng",
     };
   }
   return {
@@ -193,7 +201,7 @@ export function classifyGeminiError(
     shouldSwitchModel: false,
     cooldownMs: 0,
     disableKey: false,
-    message: `Unhandled provider error (HTTP ${status ?? "unknown"})`,
+    message: `Lỗi Gemini chưa xác định (HTTP ${status ?? "không rõ"})`,
   };
 }
 
@@ -228,7 +236,7 @@ export async function encryptSecret(
   masterSecret: string,
 ): Promise<{ ciphertext: string; iv: string }> {
   if (!masterSecret || masterSecret.length < 16) {
-    throw new Error("KAISER_MASTER_ENCRYPTION_KEY must be at least 16 characters");
+    throw new Error("KAISER_MASTER_ENCRYPTION_KEY phải có ít nhất 16 ký tự");
   }
   const key = await importAesKey(masterSecret);
   const iv = new Uint8Array(12);
@@ -328,11 +336,11 @@ export class ApiKeyRotationEngine {
     masterSecret: string,
   ): Promise<PublicApiKeyView> {
     if (this.records.length >= MAX_API_KEYS) {
-      throw new Error(`Maximum limit of ${MAX_API_KEYS} API keys reached`);
+      throw new Error(`Đã đạt giới hạn tối đa ${MAX_API_KEYS} API key`);
     }
     const cleanKey = input.rawKey.trim();
     if (cleanKey.length < 12) {
-      throw new Error("API key appears too short");
+      throw new Error("API key quá ngắn, có vẻ không hợp lệ");
     }
     const { ciphertext, iv } = await encryptSecret(cleanKey, masterSecret);
     const ts = nowIso();
@@ -374,7 +382,7 @@ export class ApiKeyRotationEngine {
     patch: { enabled?: boolean; label?: string; projectId?: string; resetHealth?: boolean },
   ): PublicApiKeyView {
     const rec = this.records.find((r) => r.id === id);
-    if (!rec) throw new Error(`API key not found: ${id}`);
+    if (!rec) throw new Error(`Không tìm thấy API key: ${id}`);
     if (typeof patch.enabled === "boolean") {
       rec.enabled = patch.enabled;
       rec.health = patch.enabled ? (rec.health === "disabled" ? "healthy" : rec.health) : "disabled";
@@ -420,6 +428,35 @@ export class ApiKeyRotationEngine {
       return a.consecutiveFailures - b.consecutiveFailures;
     });
     return sorted[0]!;
+  }
+
+  /** Last resort: the usable (not invalid/disabled) key whose cooldown ends soonest. */
+  selectLeastCooling(excludedIds: Set<string>): StoredApiKeyRecord | null {
+    const candidates = this.records.filter(
+      (r) => r.enabled && r.health !== "invalid" && !excludedIds.has(r.id),
+    );
+    if (candidates.length === 0) return null;
+    const endsAt = (r: StoredApiKeyRecord) =>
+      Math.max(r.cooldownUntil ? Date.parse(r.cooldownUntil) : 0, this.projectCooldownUntil.get(r.projectId) ?? 0);
+    return [...candidates].sort((a, b) => endsAt(a) - endsAt(b))[0]!;
+  }
+
+  /** Clears cooldowns and re-enables keys that were auto-disabled after provider errors. */
+  resetHealth(): number {
+    let changed = 0;
+    this.projectCooldownUntil.clear();
+    for (const r of this.records) {
+      const wasAutoDisabled = !r.enabled && r.health === "invalid";
+      if (wasAutoDisabled || r.cooldownUntil || r.health === "cooldown" || r.consecutiveFailures > 0) {
+        if (wasAutoDisabled) r.enabled = true;
+        r.cooldownUntil = null;
+        r.consecutiveFailures = 0;
+        r.health = "healthy";
+        r.updatedAt = nowIso();
+        changed += 1;
+      }
+    }
+    return changed;
   }
 
   markSuccess(id: string): void {
@@ -498,12 +535,14 @@ export class ApiKeyRotationEngine {
       let lastError: ClassifiedProviderError | null = null;
 
       for (let attempt = 1; attempt <= budget; attempt += 1) {
-        const record = this.selectNextEligible(tried);
+        // If every key is cooling down (often caused by a failure on a different model),
+        // still try the key whose cooldown ends soonest instead of failing immediately.
+        const record = this.selectNextEligible(tried) ?? this.selectLeastCooling(tried);
         if (!record) {
           throw new Error(
             lastError
-              ? `No eligible Gemini API keys remain. Last error: ${lastError.message}`
-              : "No eligible Gemini API keys configured or all keys are in cooldown",
+              ? `Không còn API key khả dụng. Lỗi gần nhất: ${lastError.message}`
+              : "Chưa có API key nào, hoặc tất cả key đang bị tạm khóa (cooldown). Hãy thêm key trong Dashboard hoặc gửi /keys reset.",
           );
         }
         tried.add(record.id);
@@ -541,7 +580,7 @@ export class ApiKeyRotationEngine {
       }
 
       throw new Error(
-        `Exhausted retry budget (${budget}). Last error: ${lastError?.message ?? "unknown"}`,
+        `Đã thử hết ${budget} lần. Lỗi gần nhất: ${lastError?.message ?? "không rõ"}`,
       );
     };
 
