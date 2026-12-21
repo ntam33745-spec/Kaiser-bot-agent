@@ -27,6 +27,8 @@ import {
   HarnessContext,
   StructuredLogger,
   assertNonEmptyString,
+  createId,
+  redactSecrets,
   type AgentRole,
   type MemoryScope,
   type ModelAlias,
@@ -164,6 +166,26 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
     await store.syncApiKeys(keyManager.exportRecords());
   }
 
+  // Telegram re-sends an update when the webhook does not answer quickly. Remember recent
+  // update_ids so a slow model call never creates the same task twice.
+  const seenUpdateIds = new Map<number, number>();
+  const markUpdateSeen = (id: number | undefined): boolean => {
+    if (typeof id !== "number") return false;
+    const now = Date.now();
+    for (const [k, t] of seenUpdateIds) {
+      if (now - t > 10 * 60_000 || seenUpdateIds.size > 500) seenUpdateIds.delete(k);
+    }
+    if (seenUpdateIds.has(id)) return true;
+    seenUpdateIds.set(id, now);
+    return false;
+  };
+
+  // Earlier provider errors (wrong model IDs, paid-tier-only models) may have left keys in cooldown
+  // or auto-disabled. Give every key a clean slate on each start.
+  if (keyManager.resetHealth() > 0) {
+    await store.syncApiKeys(keyManager.exportRecords());
+  }
+
   const savedModels = await store.loadModels();
   // Models saved in the DB override defaults. Reconcile them with the current 4-model lineup:
   // drop the retired "angon" alias, add missing aliases, and replace gemini-2.5-* / 3.x IDs
@@ -276,7 +298,13 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
     subagents: subAgentRuntime,
     executor: executionRuntime,
     logger,
+    chatPermissions: (env.KAISER_CHAT_PERMISSIONS ?? "read")
+      .split(",")
+      .map((x) => x.trim().toLowerCase())
+      .filter((x): x is "read" | "write" | "network" | "dispatch" | "admin" =>
+        ["read", "write", "network", "dispatch", "admin"].includes(x)),
   });
+  const activeRuns = new Map<string, AbortController>();
 
   // Encrypted secret settings helpers
   async function getDecryptedSetting(key: string): Promise<string> {
@@ -464,20 +492,34 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
       const botToken = await getEffectiveBotToken();
       const allowedUsers = new Set(await getEffectiveAllowedUsers());
       const update = await readJsonBody<TelegramUpdate>(req);
-      const result = await handleTelegramUpdate(update, {
-        botToken,
-        allowedUserIds: allowedUsers,
-        agent,
-        models,
-        keys: keyManager,
-        memory,
-        skills: skillsRuntime,
-        subagents: subAgentRuntime,
-        fetchImpl,
-      });
-      await store.syncApiKeys(keyManager.exportRecords());
-      // handleTelegramUpdate already sends the reply; sending again caused duplicates
-      sendJson(res, 200, { ok: true, handled: result.handled }, secHeaders);
+      if (markUpdateSeen(update.update_id)) {
+        sendJson(res, 200, { ok: true, handled: false, duplicate: true }, secHeaders);
+        return;
+      }
+      const msg = update.message;
+      const willHandle =
+        Boolean(msg?.chat?.id && msg?.from?.id && typeof msg?.text === "string") &&
+        (allowedUsers.size === 0 || allowedUsers.has(String(msg?.from?.id)));
+      // Answer Telegram right away; the (possibly slow) model call continues in the background.
+      sendJson(res, 200, { ok: true, handled: willHandle }, secHeaders);
+      try {
+        await handleTelegramUpdate(update, {
+          botToken,
+          allowedUserIds: allowedUsers,
+          agent,
+          models,
+          keys: keyManager,
+          memory,
+          skills: skillsRuntime,
+          subagents: subAgentRuntime,
+          fetchImpl,
+        });
+        await store.syncApiKeys(keyManager.exportRecords());
+      } catch (err) {
+        logger.error("server", "Telegram update processing failed", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
       return;
     }
 
@@ -802,6 +844,12 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
         sendJson(res, 201, { added, total: keyManager.count(), skipped }, secHeaders);
         return;
       }
+      if (pathname === "/api/keys/reset" && method === "POST") {
+        const changed = keyManager.resetHealth();
+        await store.syncApiKeys(keyManager.exportRecords());
+        sendJson(res, 200, { reset: changed, total: keyManager.count() }, secHeaders);
+        return;
+      }
       if (pathname === "/api/keys/strategy" && method === "POST") {
         const body = await readJsonBody<{ strategy?: RotationStrategy }>(req);
         if (body.strategy !== "round_robin" && body.strategy !== "health_aware") {
@@ -949,6 +997,56 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
         else task = await agent.cancelTask(id!);
         await store.syncApiKeys(keyManager.exportRecords());
         sendJson(res, 200, { task }, secHeaders);
+        return;
+      }
+
+      if (pathname === "/api/chat" && method === "POST") {
+        const body = await readJsonBody<{ text?: string; sessionId?: string; modelAlias?: ModelAlias; stream?: boolean }>(req);
+        const text = assertNonEmptyString(body.text, "text", 8000);
+        const sessionId = /^[a-zA-Z0-9_-]{1,64}$/.test(body.sessionId ?? "") ? body.sessionId! : "web-admin";
+        const requestId = createId("req");
+        const ac = new AbortController();
+        activeRuns.set(requestId, ac);
+        res.on("close", () => {
+          if (!res.writableEnded) ac.abort(); // client disconnected => cancel propagates to model + tools
+        });
+        try {
+          if (body.stream) {
+            res.writeHead(200, {
+              ...secHeaders,
+              "Content-Type": "text/event-stream; charset=utf-8",
+              "Cache-Control": "no-cache, no-transform",
+              "X-Accel-Buffering": "no",
+            });
+            const send = (event: string, data: unknown) => {
+              if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+            };
+            send("start", { requestId, sessionId });
+            try {
+              const r = await agent.converse({
+                sessionId, text, modelAlias: body.modelAlias, signal: ac.signal,
+                onEvent: (e) => send(e.type, e),
+              });
+              send("done", { requestId, ...r });
+            } catch (err) {
+              send("error", { requestId, error: err instanceof Error ? redactSecrets(err.message) : "Lỗi không xác định" });
+            }
+            res.end();
+          } else {
+            const r = await agent.converse({ sessionId, text, modelAlias: body.modelAlias, signal: ac.signal });
+            sendJson(res, 200, { requestId, ...r }, secHeaders);
+          }
+        } finally {
+          activeRuns.delete(requestId);
+          await store.syncApiKeys(keyManager.exportRecords());
+        }
+        return;
+      }
+      if (pathname === "/api/chat/cancel" && method === "POST") {
+        const body = await readJsonBody<{ requestId?: string }>(req);
+        const run = activeRuns.get(String(body.requestId ?? ""));
+        run?.abort();
+        sendJson(res, 200, { cancelled: Boolean(run) }, secHeaders);
         return;
       }
 
