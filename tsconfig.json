@@ -10,14 +10,22 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "isolatedModules": true,
-    "lib": ["ES2022", "WebWorker"],
-    "types": ["@cloudflare/workers-types"]
+    "lib": [
+      "ES2023"
+    ],
+    "types": [
+      "node"
+    ]
   },
   "include": [
     "packages/**/*.ts",
-    "apps/gateway/src/**/*.ts",
+    "apps/server/src/**/*.ts",
     "apps/telegram/src/**/*.ts",
-    "runtimes/github-actions/**/*.ts"
+    "runtimes/github-actions/**/*.ts",
+    "tests/**/*.ts"
   ],
-  "exclude": ["node_modules", "apps/dashboard"]
+  "exclude": [
+    "node_modules",
+    "apps/dashboard"
+  ]
 }
