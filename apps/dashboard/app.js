@@ -1,7 +1,7 @@
 /*
  * KAISER Bot Studio — Unified Render Web Control Panel
  * - Same-origin REST API (no external backend URL needed)
- * - First-run admin password setup or login (session Bearer token kept ONLY in JS memory)
+ * - First-run admin password setup or login (session token cached on this device so it stays signed in)
  * - Quick Setup: paste Telegram Bot Token + Gemini API Key list + System Prompt -> Save & Activate
  * - Live management: Telegram webhook, 3 Gemini models + HTTP 503 auto-failover, 100 API keys,
  *   System Prompt versioning, 6 Sub-Agents, 10 Skills, Runtimes, Memory & Tasks.
@@ -17,7 +17,25 @@
     "You must save task progress, recover unfinished work, and distinguish verified results from assumptions.",
   ].join("\n");
 
+  // Cached login: this device stays signed in until the (signed) token expires or the user logs out.
+  const SESSION_KEY = "kaiser.session.v1";
+  function saveSession(token, expiresAt) {
+    try { localStorage.setItem(SESSION_KEY, JSON.stringify({ token, expiresAt })); } catch { /* storage may be blocked */ }
+  }
+  function loadSession() {
+    try {
+      const v = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+      if (v && typeof v.token === "string" && (!v.expiresAt || Date.parse(v.expiresAt) > Date.now())) return v;
+    } catch { /* ignore */ }
+    return null;
+  }
+  function clearSession() {
+    try { localStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
+  }
+
   const state = {
+    googleEnabled: false,
+    googleClientId: "",
     token: "",
     page: "setup",
     authMode: "needs-claim",
@@ -35,6 +53,8 @@
     authPassword: document.getElementById("authPassword"),
     authSubmitBtn: document.getElementById("authSubmitBtn"),
     authError: document.getElementById("authError"),
+    googleSignIn: document.getElementById("googleSignIn"),
+    authDivider: document.getElementById("authDivider"),
     appShell: document.getElementById("appShell"),
     navList: document.getElementById("navList"),
     logoutBtn: document.getElementById("logoutBtn"),
@@ -69,6 +89,99 @@
     return node;
   }
 
+  // List of API key inputs: one input = one key, "+" adds another input.
+  function createKeyListInput(initialRows = 1) {
+    const list = el("div", { class: "key-list" });
+    const rows = [];
+
+    function addRow(value = "") {
+      const input = el("input", {
+        type: "password",
+        class: "key-input",
+        placeholder: "Dán 1 API Key",
+        autocomplete: "off",
+        spellcheck: "false",
+      });
+      input.value = value;
+      const toggle = el("button", { class: "btn secondary key-btn", type: "button", text: "Hiện", title: "Hiện/ẩn key" });
+      toggle.addEventListener("click", () => {
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        toggle.textContent = show ? "Ẩn" : "Hiện";
+      });
+      const remove = el("button", { class: "btn secondary key-btn", type: "button", text: "×", title: "Xóa ô này" });
+      const row = el("div", { class: "key-row" }, [input, toggle, remove]);
+      remove.addEventListener("click", () => {
+        if (rows.length <= 1) {
+          input.value = "";
+          return;
+        }
+        rows.splice(rows.indexOf(row), 1);
+        row.remove();
+      });
+      // Pasting several keys at once (one per line or comma separated) spreads them over several inputs
+      input.addEventListener("paste", (ev) => {
+        const text = (ev.clipboardData || window.clipboardData)?.getData("text") ?? "";
+        const parts = text.split(/[\r\n,;]+/).map((p) => p.trim()).filter(Boolean);
+        if (parts.length > 1) {
+          ev.preventDefault();
+          input.value = parts[0];
+          for (const extra of parts.slice(1)) addRow(extra);
+        }
+      });
+      row.inputEl = input;
+      rows.push(row);
+      list.appendChild(row);
+      return row;
+    }
+
+    for (let i = 0; i < initialRows; i += 1) addRow();
+
+    const counter = el("span", { class: "key-count", text: "1/100" });
+    const addBtn = el("button", {
+      class: "btn secondary key-add-plus",
+      type: "button",
+      text: "+",
+      title: "Thêm ô nhập API Key",
+      "aria-label": "Thêm ô nhập API Key",
+      onclick: () => {
+        if (rows.length >= 100) {
+          showToast("Tối đa 100 API key.");
+          return;
+        }
+        addRow().inputEl.focus();
+      },
+    });
+    const addRowEl = el("div", { class: "key-add-row" }, [addBtn, counter]);
+    const refresh = () => {
+      counter.textContent = `${rows.length}/100`;
+      addBtn.disabled = rows.length >= 100;
+    };
+    new MutationObserver(refresh).observe(list, { childList: true });
+    refresh();
+
+    const node = el("div", { class: "key-list-wrap" }, [list, addRowEl]);
+    return {
+      node,
+      getValue() {
+        const seen = new Set();
+        const out = [];
+        for (const r of rows) {
+          const v = r.inputEl.value.trim();
+          if (v && !seen.has(v)) {
+            seen.add(v);
+            out.push(v);
+          }
+        }
+        return out.join("\n");
+      },
+      clear() {
+        while (rows.length > 1) rows.pop().remove();
+        rows[0].inputEl.value = "";
+      },
+    };
+  }
+
   function showToast(message) {
     els.toast.textContent = message;
     els.toast.classList.remove("hidden");
@@ -78,6 +191,15 @@
   function clearContent() {
     while (els.contentArea.firstChild) els.contentArea.removeChild(els.contentArea.firstChild);
   }
+
+  const HEALTH_VI = {
+    healthy: "khỏe",
+    degraded: "suy giảm",
+    cooldown: "đang chờ (cooldown)",
+    invalid: "không hợp lệ",
+    disabled: "đã tắt",
+  };
+  const viHealth = (h) => HEALTH_VI[String(h).toLowerCase()] || String(h);
 
   function badgeClass(val) {
     const s = String(val).toLowerCase();
@@ -95,8 +217,9 @@
     };
     const res = await fetch(path, { ...options, headers });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/claim") {
+    if (res.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/claim" && path !== "/api/auth/google") {
       state.token = "";
+      clearSession();
       showAuthScreen();
     }
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -130,6 +253,7 @@
     els.connLabel.textContent = "Chưa đăng nhập";
     els.authPassword.value = "";
     els.authError.classList.add("hidden");
+    setupGoogleButton();
 
     if (state.authMode === "needs-claim") {
       els.authTitle.textContent = "Thiết lập mật khẩu quản trị (lần đầu)";
@@ -148,6 +272,46 @@
       els.authPassword.placeholder = "Mật khẩu quản trị";
       els.authSubmitBtn.textContent = "Đăng nhập";
     }
+  }
+
+  let googleScriptRequested = false;
+  function setupGoogleButton() {
+    const on = state.googleEnabled && state.googleClientId;
+    els.googleSignIn.classList.toggle("hidden", !on);
+    els.authDivider.classList.toggle("hidden", !on);
+    if (!on) return;
+    const render = () => {
+      if (!window.google?.accounts?.id) return;
+      window.google.accounts.id.initialize({
+        client_id: state.googleClientId,
+        callback: async (resp) => {
+          els.authError.classList.add("hidden");
+          try {
+            const res = await api("/api/auth/google", { method: "POST", body: JSON.stringify({ credential: resp.credential }) });
+            state.token = res.token;
+            saveSession(res.token, res.expiresAt);
+            showAppShell();
+            navigate("setup");
+          } catch (err) {
+            els.authError.textContent = err.message;
+            els.authError.classList.remove("hidden");
+          }
+        },
+      });
+      els.googleSignIn.textContent = "";
+      window.google.accounts.id.renderButton(els.googleSignIn, {
+        theme: "filled_black", size: "large", shape: "pill", text: "signin_with", width: 280,
+      });
+    };
+    if (window.google?.accounts?.id) { render(); return; }
+    if (googleScriptRequested) return;
+    googleScriptRequested = true;
+    const sc = document.createElement("script");
+    sc.src = "https://accounts.google.com/gsi/client";
+    sc.async = true;
+    sc.onload = render;
+    sc.onerror = () => { els.googleSignIn.textContent = "Không tải được Google Sign-In."; };
+    document.head.appendChild(sc);
   }
 
   function showAppShell() {
@@ -230,15 +394,7 @@
       value: state.renderExternalUrl || (window.location.protocol === "https:" ? window.location.origin : ""),
       placeholder: "https://kaiser-bot.onrender.com (dùng để tự đăng ký webhook)",
     });
-    const keysTextarea = el("textarea", {
-      class: "code-input",
-      placeholder: [
-        "Dán danh sách Gemini API Key (mỗi dòng 1 key, tối đa 100 key):",
-        "AIzaSy...",
-        "KeyChinh|project-a|AIzaSy...",
-        "KeyDuPhong|project-b|AIzaSy...",
-      ].join("\n"),
-    });
+    const keysInput = createKeyListInput(1);
     const modelSelect = el("select", {}, [
       el("option", { value: "helium", text: "Gemini Helium (gemini-helium — mặc định, nhanh)" }),
       el("option", { value: "neon", text: "Gemini Neon (gemini-4-neon — cân bằng, gói trả phí)" }),
@@ -269,7 +425,7 @@
             body: JSON.stringify({
               botToken: botTokenInput.value.trim(),
               allowedUserIds: allowedUsersInput.value.trim(),
-              apiKeysRaw: keysTextarea.value,
+              apiKeysRaw: keysInput.getValue(),
               systemPrompt: promptTextarea.value.trim(),
               defaultModel: modelSelect.value,
               autoFailoverOn503: failoverCheck.checked,
@@ -292,7 +448,7 @@
           state.lastQuickResult = lines.join("\n");
           showToast("Đã kích hoạt KAISER Bot!");
           botTokenInput.value = "";
-          keysTextarea.value = "";
+          keysInput.clear();
           renderSetup();
         } catch (err) {
           showToast(`Lỗi kích hoạt: ${err.message}`);
@@ -314,8 +470,8 @@
       allowedUsersInput,
       el("label", { class: "muted", text: "3. Địa chỉ public HTTPS của Render" }),
       publicUrlInput,
-      el("label", { class: "muted", text: "4. Danh sách Gemini API Keys (tối đa 100)" }),
-      keysTextarea,
+      el("label", { class: "muted", text: "4. Gemini API Keys (mỗi ô 1 key, bấm + để thêm, tối đa 100)" }),
+      keysInput.node,
       el("label", { class: "muted", text: "5. Model Gemini mặc định" }),
       modelSelect,
       el("label", { class: "row-inline" }, [
@@ -558,10 +714,7 @@
   async function renderKeys() {
     clearContent();
     const d = await api("/api/keys");
-    const bulkInput = el("textarea", {
-      class: "code-input",
-      placeholder: "Dán nhiều key (mỗi dòng 1 key hoặc label|project|AIza...)",
-    });
+    const bulkInput = createKeyListInput(1);
     const strategySelect = el("select", {}, [
       el("option", { value: "health_aware", text: "Health-Aware (khuyến nghị)" }),
       el("option", { value: "round_robin", text: "Round Robin" }),
@@ -570,20 +723,34 @@
 
     els.contentArea.appendChild(
       el("div", { class: "card glass" }, [
-        el("h3", { text: `Thêm hàng loạt (${d.keys.length}/${d.max})` }),
-        bulkInput,
+        el("h3", { text: `Thêm API Key (${d.keys.length}/${d.max})` }),
+        bulkInput.node,
         el("div", { class: "row-actions" }, [
           el("button", {
             class: "btn primary",
             type: "button",
-            text: "Nạp danh sách key",
+            text: "Lưu các key",
             onclick: async () => {
               try {
                 const res = await api("/api/keys/bulk", {
                   method: "POST",
-                  body: JSON.stringify({ rawList: bulkInput.value }),
+                  body: JSON.stringify({ rawList: bulkInput.getValue() }),
                 });
                 showToast(`Đã thêm ${res.added} key (tổng ${res.total}/100)`);
+                renderKeys();
+              } catch (err) {
+                showToast(`Lỗi: ${err.message}`);
+              }
+            },
+          }),
+          el("button", {
+            class: "btn secondary",
+            type: "button",
+            text: "Reset trạng thái key",
+            onclick: async () => {
+              try {
+                const res = await api("/api/keys/reset", { method: "POST", body: "{}" });
+                showToast(`Đã reset ${res.reset} key`);
                 renderKeys();
               } catch (err) {
                 showToast(`Lỗi: ${err.message}`);
@@ -612,7 +779,7 @@
         el("td", { text: k.label }),
         el("td", { text: k.projectId }),
         el("td", { text: k.maskedKey }),
-        el("td", {}, [el("span", { class: badgeClass(k.inCooldown ? "cooldown" : k.health), text: k.health })]),
+        el("td", {}, [el("span", { class: badgeClass(k.inCooldown ? "cooldown" : k.health), text: viHealth(k.inCooldown ? "cooldown" : k.health) })]),
         el("td", { text: `${k.successCount}/${k.failureCount}` }),
         el("td", {}, [
           el("button", {
@@ -914,6 +1081,8 @@
       // ignore
     }
     state.token = "";
+    clearSession();
+    try { window.google?.accounts?.id?.disableAutoSelect(); } catch { /* ignore */ }
     const status = await fetch("/api/auth/status").then((r) => r.json());
     state.authMode = status.mode;
     showAuthScreen();
@@ -930,6 +1099,7 @@
         body: JSON.stringify({ password: pw }),
       });
       state.token = res.token;
+      saveSession(res.token, res.expiresAt);
       state.authMode = state.authMode === "needs-claim" ? "password" : state.authMode;
       showAppShell();
       navigate("setup");
@@ -946,10 +1116,26 @@
       state.persistenceMode = status.persistenceMode;
       state.ephemeralMasterKey = Boolean(status.ephemeralMasterKey);
       state.renderExternalUrl = status.renderExternalUrl || "";
+      state.googleEnabled = Boolean(status.googleEnabled);
+      state.googleClientId = status.googleClientId || "";
     } catch {
       els.authTitle.textContent = "Không kết nối được máy chủ";
       els.authSubtitle.textContent = "Hãy kiểm tra lại server Render đang chạy.";
       return;
+    }
+    // Device already signed in before? Reuse the cached session.
+    const saved = loadSession();
+    if (saved) {
+      state.token = saved.token;
+      try {
+        await api("/api/auth/me");
+        showAppShell();
+        navigate("setup");
+        return;
+      } catch {
+        state.token = "";
+        clearSession();
+      }
     }
     showAuthScreen();
   }
