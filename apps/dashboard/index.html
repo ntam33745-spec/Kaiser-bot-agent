@@ -1,99 +1,39 @@
 <!doctype html>
 <html lang="vi">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>KAISER — Cấu Hình Bot Trực Tiếp (Render)</title>
-    <meta
-      name="description"
-      content="Cổng cấu hình Telegram Bot, Gemini API Key Pool (100 keys), System Prompt và tự chuyển model khi HTTP 503 chạy trực tiếp trên Render."
-    />
-    <link rel="stylesheet" href="styles.css" />
-  </head>
-  <body>
-    <div class="ambient-glow ambient-a" aria-hidden="true"></div>
-    <div class="ambient-glow ambient-b" aria-hidden="true"></div>
-
-    <!-- Màn hình thiết lập mật khẩu lần đầu / đăng nhập -->
-    <div id="authGate" class="auth-gate">
-      <div class="auth-card glass">
-        <div class="brand" style="border-bottom: none; padding-bottom: 6px;">
-          <div class="brand-mark" aria-hidden="true">K</div>
-          <div>
-            <h1>KAISER</h1>
-            <p class="subtitle">Bot Studio · Render Server</p>
-          </div>
-        </div>
-        <h2 id="authTitle">Đang kiểm tra máy chủ...</h2>
-        <p class="muted" id="authSubtitle">Vui lòng chờ giây lát.</p>
-        <div id="googleSignIn" class="google-signin hidden"></div>
-        <p id="authDivider" class="muted auth-divider hidden">hoặc dùng mật khẩu quản trị</p>
-        <form id="authForm" class="auth-form">
-          <input
-            id="authPassword"
-            type="password"
-            placeholder="Nhập mật khẩu quản trị (tối thiểu 8 ký tự)"
-            autocomplete="current-password"
-            required
-          />
-          <button id="authSubmitBtn" class="btn primary" type="submit">Tiếp tục</button>
-        </form>
-        <p id="authError" class="auth-error hidden" role="alert"></p>
-      </div>
-    </div>
-
-    <div id="appShell" class="app-shell hidden">
-      <aside class="sidebar glass" aria-label="Điều hướng chính">
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true">K</div>
-          <div>
-            <h1>KAISER</h1>
-            <p class="subtitle">Bot Studio · Render</p>
-          </div>
-        </div>
-
-        <nav class="nav-list" id="navList">
-          <button class="nav-item active" data-page="setup">Cấu Hình Nhanh Bot</button>
-          <button class="nav-item" data-page="telegram">Bot Telegram</button>
-          <button class="nav-item" data-page="overview">Tổng Quan</button>
-          <button class="nav-item" data-page="models">Model Manager</button>
-          <button class="nav-item" data-page="keys">API Key Pool (100)</button>
-          <button class="nav-item" data-page="agents">Sub-Agents (6)</button>
-          <button class="nav-item" data-page="runtimes">Runtimes &amp; Actions</button>
-          <button class="nav-item" data-page="skills">Skills (10)</button>
-          <button class="nav-item" data-page="prompt">System Prompt</button>
-          <button class="nav-item" data-page="memory">Memory &amp; Recovery</button>
-          <button class="nav-item" data-page="tasks">Task Center</button>
-        </nav>
-
-        <div class="connection-box">
-          <span class="status-dot" id="connDot"></span>
-          <span id="connLabel">Chưa đăng nhập</span>
-        </div>
-        <button id="logoutBtn" class="btn secondary" type="button" style="margin-top: 10px;">Đăng xuất</button>
-      </aside>
-
-      <main class="workspace">
-        <header class="topbar glass">
-          <div class="topbar-meta">
-            <h2 id="pageTitle">Cấu Hình Nhanh Bot</h2>
-            <p class="muted" id="pageSubtitle">
-              Dán Bot Token, danh sách Gemini API Key và System Prompt — bấm Lưu &amp; Kích Hoạt để bot chạy ngay.
-            </p>
-          </div>
-          <div class="status-badges">
-            <span class="badge purple" id="persistenceBadge">DB</span>
-            <span class="badge ok" id="failoverBadge">503 Auto-Switch</span>
-          </div>
-        </header>
-
-        <div id="warnBanner" class="warn-banner hidden" role="status"></div>
-        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-
-        <section id="contentArea" class="content-area"></section>
-      </main>
-    </div>
-
-    <script src="app.js" defer></script>
-  </body>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KAISER Chat</title>
+<link rel="stylesheet" href="chat.css">
+</head>
+<body>
+<main id="login">
+  <h1>KAISER</h1>
+  <p>Đăng nhập tài khoản Puter để chat. Chi phí AI tính vào hạn mức của chính bạn.</p>
+  <button id="signIn" disabled>Bắt đầu chat (đăng nhập nhanh)</button>
+  <button id="signInFull" disabled>Tôi đã có tài khoản Puter</button>
+  <p id="loginError" role="alert"></p>
+</main>
+<div id="app" hidden>
+  <header>
+    <b>KAISER</b>
+    <span id="user"></span>
+    <button id="newChat">Chat mới</button>
+    <button id="signOut">Đăng xuất</button>
+  </header>
+  <div id="quota">Đang tải hạn mức…</div>
+  <meter id="bar" min="0" max="1" value="0"></meter>
+  <div class="row">
+    <input id="search" placeholder="Tìm model…" aria-label="Tìm model">
+    <select id="model" aria-label="Model"></select>
+  </div>
+  <section id="log" aria-live="polite"></section>
+  <form id="form">
+    <textarea id="input" rows="2" placeholder="Nhập tin nhắn…" required></textarea>
+    <button id="send">Gửi</button>
+  </form>
+</div>
+<script src="https://js.puter.com/v2/"></script>
+<script src="chat.js"></script>
+</body>
 </html>
