@@ -9,6 +9,7 @@
  */
 
 import { readFile } from "node:fs/promises";
+import { createPuterLink } from "./puter-link.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { KaiserAgentCore } from "../../../packages/agent-core/src/index.ts";
@@ -314,6 +315,16 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
     await store.setSetting(key, enc.ciphertext, true, enc.iv);
   }
 
+  const puterLink = createPuterLink({
+    save: async (id, token) =>
+      token ? setEncryptedSetting(`puter_token:${id}`, token) : store.setSetting(`puter_token:${id}`, ""),
+    load: (id) => getDecryptedSetting(`puter_token:${id}`),
+    systemPrompt: async () => (await memory.getActiveSystemPrompt()).content,
+    defaultModel: async () =>
+      (await store.getSetting("puter_model"))?.value || (env.PUTER_MODEL ?? "").trim() || "gpt-5-nano",
+    fetchImpl,
+  });
+
   async function getEffectiveBotToken(): Promise<string> {
     return (await getDecryptedSetting(SETTING_BOT_TOKEN)) || (env.TELEGRAM_BOT_TOKEN ?? "").trim();
   }
@@ -564,6 +575,7 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
           webChatUrl: ((env.RENDER_EXTERNAL_URL ?? "").trim() ||
             ((await store.getSetting(SETTING_WEBHOOK_URL))?.value ?? "").replace(/\/webhooks\/telegram$/, "")),
           allowedUserIds: allowedUsers,
+          puter: puterLink,
           agent,
           models,
           keys: keyManager,
@@ -586,6 +598,18 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
     if (pathname === "/api/public/prompt" && method === "GET") {
       const active = await memory.getActiveSystemPrompt();
       sendJson(res, 200, { prompt: typeof active === "string" ? active : active.content }, secHeaders);
+      return;
+    }
+
+    if (pathname === "/api/public/tg-link" && method === "POST") {
+      const body = await readJsonBody<{ token?: string }>(req);
+      const bot = (await store.getSetting(SETTING_BOT_USERNAME))?.value ?? "";
+      if (!bot) {
+        sendJson(res, 409, { error: "Quản trị viên chưa cấu hình Bot Token tại /admin." }, secHeaders);
+        return;
+      }
+      const code = puterLink.createCode(assertNonEmptyString(body.token, "token", 4096));
+      sendJson(res, 200, { url: `https://t.me/${bot}?start=${code}` }, secHeaders);
       return;
     }
 
@@ -631,6 +655,11 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
             .filter((s) => /^\d+$/.test(s))
             .join(",");
           await store.setSetting(SETTING_ALLOWED_USERS, cleaned);
+        }
+
+        const puterModel = (body as { puterModel?: unknown }).puterModel;
+        if (typeof puterModel === "string" && puterModel.trim()) {
+          await store.setSetting("puter_model", puterModel.trim().slice(0, 128));
         }
 
         const keysAdded = 0;
