@@ -35,16 +35,19 @@ export interface TelegramBotDeps {
   subagents: SubAgentRuntime;
   fetchImpl?: typeof fetch;
   webChatUrl?: string;
+  puter?: import("../../server/src/puter-link.ts").PuterLink;
 }
 
 const HELP_TEXT = [
   "KAISER — Trợ lý AI",
   "",
-  "Chat với AI trên trang web, đăng nhập bằng tài khoản Puter.",
+  "Gửi /login một lần, sau đó nhắn tin để chat.",
   "",
   "Lệnh:",
   "/start — Bắt đầu",
   "/login — Đăng nhập Puter trên trình duyệt",
+  "/logout — Hủy liên kết",
+  "/model <tên> — Xem hoặc đổi model",
   "/help — Hướng dẫn",
   "/new — Xóa ngữ cảnh, bắt đầu cuộc trò chuyện mới",
 ].join("\n");
@@ -128,9 +131,25 @@ export async function handleTelegramUpdate(
   let button: { text: string; url: string } | undefined;
 
   try {
+    if (deps.puter && chatId !== msg.from.id) {
+      return { handled: false, reply: "" }; // chỉ chat riêng, tránh người khác dùng hạn mức của bạn
+    }
     switch (cmd) {
       case "/start":
-        reply = "KAISER đã sẵn sàng. Nhắn tin bất kỳ để nhận link chat, hoặc gửi /help để xem hướng dẫn.";
+        if (arg && deps.puter) {
+          reply = (await deps.puter.confirm(userId, arg))
+            ? "Đã liên kết tài khoản Puter. Bạn nhắn tin để chat ngay."
+            : "Mã liên kết không hợp lệ hoặc đã hết hạn. Gửi /login để thử lại.";
+        } else {
+          reply = "KAISER đã sẵn sàng. Gửi /login để đăng nhập Puter, rồi nhắn tin để chat.";
+        }
+        break;
+      case "/logout":
+        await deps.puter?.logout(userId);
+        reply = "Đã hủy liên kết tài khoản Puter.";
+        break;
+      case "/model":
+        reply = `Model đang dùng: ${(await deps.puter?.setModel(userId, arg)) ?? "chưa cấu hình"}`;
         break;
       case "/login": {
         const url = deps.webChatUrl;
@@ -147,6 +166,7 @@ export async function handleTelegramUpdate(
         break;
       case "/new": {
         deps.agent.clearChat(String(chatId));
+        deps.puter?.clear(userId);
         reply = "Đã xóa ngữ cảnh. Mình sẵn sàng cho cuộc trò chuyện mới!";
         break;
       }
@@ -155,10 +175,12 @@ export async function handleTelegramUpdate(
           reply = "Lệnh này không khả dụng. Gửi /help để xem hướng dẫn.";
           break;
         }
-        // Không dùng API key phía server: người dùng chat trên web bằng tài khoản Puter của họ.
-        reply = deps.webChatUrl
-          ? `Mời bạn chat tại ${deps.webChatUrl} (đăng nhập bằng tài khoản Puter).`
-          : "Mời bạn chat trên trang web của bot (đăng nhập bằng tài khoản Puter).";
+        if (!deps.puter) {
+          reply = "Chat chưa được cấu hình.";
+          break;
+        }
+        await sendTelegramTyping(deps.botToken, chatId, deps.fetchImpl);
+        reply = await deps.puter.chat(userId, rawText);
         break;
       }
     }
