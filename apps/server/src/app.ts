@@ -148,23 +148,10 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
   const modelLastErrorMap = new Map<ModelAlias, string>();
 
   const memory = new SessionMemoryRuntime(store);
-  const storedKeys = await store.loadApiKeys();
   const keyManager = new ApiKeyRotationEngine({
     strategy: "health_aware",
-    initialRecords: storedKeys,
+    initialRecords: [], // không nạp Gemini key nữa, AI chạy qua Puter trên trình duyệt
   });
-
-  if (keyManager.count() === 0 && env.GEMINI_BOOTSTRAP_API_KEY) {
-    await keyManager.addKey(
-      {
-        rawKey: env.GEMINI_BOOTSTRAP_API_KEY.trim(),
-        label: "Bootstrap Env Key",
-        projectId: "bootstrap-env",
-      },
-      masterSecret,
-    );
-    await store.syncApiKeys(keyManager.exportRecords());
-  }
 
   // Telegram re-sends an update when the webhook does not answer quickly. Remember recent
   // update_ids so a slow model call never creates the same task twice.
@@ -378,7 +365,7 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
   }
 
   async function serveStatic(urlPath: string, res: ServerResponse, headers: Record<string, string>): Promise<void> {
-    const cleanRel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
+    const cleanRel = urlPath === "/" ? "index.html" : urlPath === "/admin" ? "admin.html" : urlPath.replace(/^\/+/, "");
     const targetPath = resolve(dashboardDir, cleanRel);
     if (!targetPath.startsWith(dashboardDir + sep)) {
       sendJson(res, 403, { error: "Forbidden" }, headers);
@@ -391,15 +378,21 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
       res.end(content);
     } catch {
       // SPA fallback to index.html for browser routes
-      const indexHtml = await readFile(resolve(dashboardDir, "index.html"));
+      const indexHtml = await readFile(resolve(dashboardDir, "admin.html"));
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", ...headers });
       res.end(indexHtml);
     }
   }
 
+  // Chỉ trang chat được phép nạp Puter.js; trang quản trị giữ CSP chặt.
+  function parsedPathIsChat(url = "/"): boolean {
+    const path = url.split("?")[0];
+    return path === "/" || path === "/index.html";
+  }
+
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
-    const secHeaders = buildSecurityHeaders(origin, allowedOrigin);
+    const secHeaders = buildSecurityHeaders(origin, allowedOrigin, parsedPathIsChat(req.url));
     const method = req.method ?? "GET";
     const parsedUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     const pathname = parsedUrl.pathname;
@@ -568,6 +561,8 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
       try {
         await handleTelegramUpdate(update, {
           botToken,
+          webChatUrl: ((env.RENDER_EXTERNAL_URL ?? "").trim() ||
+            ((await store.getSetting(SETTING_WEBHOOK_URL))?.value ?? "").replace(/\/webhooks\/telegram$/, "")),
           allowedUserIds: allowedUsers,
           agent,
           models,
@@ -587,9 +582,22 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
     }
 
     // All remaining /api/* routes require admin authentication
+    // Công khai cho trang chat Puter: chỉ trả nội dung prompt đang dùng, đừng đặt bí mật trong prompt.
+    if (pathname === "/api/public/prompt" && method === "GET") {
+      const active = await memory.getActiveSystemPrompt();
+      sendJson(res, 200, { prompt: typeof active === "string" ? active : active.content }, secHeaders);
+      return;
+    }
+
     if (pathname.startsWith("/api/")) {
       if (!(await isAuthorized(req))) {
         sendJson(res, 401, { error: "Unauthorized" }, secHeaders);
+        return;
+      }
+
+      // AI chạy hoàn toàn qua Puter trên trình duyệt: tắt mọi đường gọi model bằng API key phía server.
+      if (/^\/api\/(keys|chat)(\/|$)/.test(pathname) || /^\/api\/tasks\/[^/]+\/(run|resume)$/.test(pathname)) {
+        sendJson(res, 410, { error: "Đã bỏ Gemini API key. Hãy dùng trang chat Puter tại /." }, secHeaders);
         return;
       }
 
@@ -625,20 +633,8 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
           await store.setSetting(SETTING_ALLOWED_USERS, cleaned);
         }
 
-        let keysAdded = 0;
+        const keysAdded = 0;
         const skippedKeys: string[] = [];
-        if (typeof body.apiKeysRaw === "string" && body.apiKeysRaw.trim().length > 0) {
-          const parsed = parseBulkApiKeys(body.apiKeysRaw);
-          for (const item of parsed) {
-            if (keyManager.count() >= MAX_API_KEYS) {
-              skippedKeys.push(`${item.label} (đã đạt tối đa ${MAX_API_KEYS} key)`);
-              continue;
-            }
-            await keyManager.addKey(item, masterSecret);
-            keysAdded += 1;
-          }
-          await store.syncApiKeys(keyManager.exportRecords());
-        }
 
         let promptVersion = (await memory.getActiveSystemPrompt()).version;
         if (typeof body.systemPrompt === "string" && body.systemPrompt.trim().length > 0) {

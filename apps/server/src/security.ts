@@ -181,13 +181,14 @@ export function isAllowedPublicHttpsUrl(rawUrl: string): boolean {
   return true;
 }
 
-export function buildSecurityHeaders(origin?: string, allowedOrigin?: string): Record<string, string> {
+export function buildSecurityHeaders(origin?: string, allowedOrigin?: string, puterPage = false): Record<string, string> {
   const headers: Record<string, string> = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
-    "Content-Security-Policy":
-      "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'",
+    "Content-Security-Policy": puterPage
+      ? "default-src 'self'; script-src 'self' https://js.puter.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.puter.com wss://*.puter.com; frame-src https://puter.com https://*.puter.com; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'self'"
+      : "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'",
     Vary: "Origin",
   };
   const allowed = (allowedOrigin ?? "").trim();
