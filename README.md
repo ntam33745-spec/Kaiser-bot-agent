@@ -23,3 +23,9 @@ npm test
 npm start
 ```
 Mở `http://localhost:3000` sau khi chạy `npm start`. (Khi chưa đặt `DATABASE_URL`, server tự chạy bằng bộ nhớ RAM tạm để dễ thử nghiệm cục bộ.)
+
+## Chat web dùng Puter.js (User-Pays)
+- `/` : đăng nhập Puter rồi chat. Chi phí AI tính vào hạn mức của từng người dùng, không cần API key.
+- `/admin` : Bot Studio cũ (runtimes, skills, sub-agents, task, prompt...). Không còn dùng Gemini API key: Telegram chỉ gửi link sang trang chat.
+- `/api/public/prompt` trả System Prompt đang dùng cho mọi người, không đặt thông tin bí mật trong đó.
+- Nâng cấp thêm: toàn bộ logic chat ở `apps/dashboard/chat.js`.
