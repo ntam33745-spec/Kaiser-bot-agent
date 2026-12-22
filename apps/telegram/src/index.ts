@@ -34,15 +34,17 @@ export interface TelegramBotDeps {
   skills: SkillsRuntime;
   subagents: SubAgentRuntime;
   fetchImpl?: typeof fetch;
+  webChatUrl?: string;
 }
 
 const HELP_TEXT = [
   "KAISER — Trợ lý AI",
   "",
-  "Cứ nhắn bình thường (chào hỏi, đặt câu hỏi...) là AI trả lời ngay.",
+  "Chat với AI trên trang web, đăng nhập bằng tài khoản Puter.",
   "",
   "Lệnh:",
   "/start — Bắt đầu",
+  "/login — Đăng nhập Puter trên trình duyệt",
   "/help — Hướng dẫn",
   "/new — Xóa ngữ cảnh, bắt đầu cuộc trò chuyện mới",
 ].join("\n");
@@ -78,6 +80,7 @@ export async function sendTelegramMessage(
   chatId: number,
   text: string,
   fetchImpl: typeof fetch = fetch,
+  button?: { text: string; url: string },
 ): Promise<void> {
   if (!botToken) return;
   const safe = redactSecrets(text);
@@ -95,6 +98,7 @@ export async function sendTelegramMessage(
         chat_id: chatId,
         text: chunk,
         disable_web_page_preview: true,
+        ...(button ? { reply_markup: { inline_keyboard: [[button]] } } : {}),
       }),
       signal: AbortSignal.timeout(10_000),
     });
@@ -121,12 +125,23 @@ export async function handleTelegramUpdate(
   const cmd = (rawCmd ?? "").toLowerCase().split("@")[0] ?? "";
   const arg = argParts.join(" ").trim();
   let reply = "";
+  let button: { text: string; url: string } | undefined;
 
   try {
     switch (cmd) {
       case "/start":
-        reply = "KAISER đã sẵn sàng. Cứ nhắn tin để trò chuyện với AI, hoặc gửi /help để xem hướng dẫn.";
+        reply = "KAISER đã sẵn sàng. Nhắn tin bất kỳ để nhận link chat, hoặc gửi /help để xem hướng dẫn.";
         break;
+      case "/login": {
+        const url = deps.webChatUrl;
+        if (url?.startsWith("https://")) {
+          reply = "Bấm nút bên dưới để mở trình duyệt và đăng nhập Puter.";
+          button = { text: "Đăng nhập Puter", url };
+        } else {
+          reply = "Chưa cấu hình địa chỉ HTTPS của trang chat. Quản trị viên cần đặt RENDER_EXTERNAL_URL hoặc đăng ký webhook.";
+        }
+        break;
+      }
       case "/help":
         reply = HELP_TEXT;
         break;
@@ -140,12 +155,10 @@ export async function handleTelegramUpdate(
           reply = "Lệnh này không khả dụng. Gửi /help để xem hướng dẫn.";
           break;
         }
-        // Plain message ("hi", a question...) -> the Gemini model answers directly
-        await sendTelegramTyping(deps.botToken, chatId, deps.fetchImpl);
-        const answer = await deps.agent.chat({ sessionId: String(chatId), text: rawText, grantedPermissions: [] });
-        reply = answer.switchedFrom
-          ? `${answer.text}\n\n(đã tự chuyển model: ${answer.switchedFrom} → ${answer.alias})`
-          : answer.text;
+        // Không dùng API key phía server: người dùng chat trên web bằng tài khoản Puter của họ.
+        reply = deps.webChatUrl
+          ? `Mời bạn chat tại ${deps.webChatUrl} (đăng nhập bằng tài khoản Puter).`
+          : "Mời bạn chat trên trang web của bot (đăng nhập bằng tài khoản Puter).";
         break;
       }
     }
@@ -154,6 +167,6 @@ export async function handleTelegramUpdate(
     reply = "Xin lỗi, hiện chưa xử lý được yêu cầu. Bạn thử lại sau ít phút nhé.";
   }
 
-  await sendTelegramMessage(deps.botToken, chatId, reply, deps.fetchImpl);
+  await sendTelegramMessage(deps.botToken, chatId, reply, deps.fetchImpl, button);
   return { handled: true, reply };
 }
