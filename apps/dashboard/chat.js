@@ -106,6 +106,27 @@
     try { await puter.auth.signIn(); await enter(); } catch (e) { $("loginError").textContent = `Đăng nhập thất bại: ${errText(e)}`; }
   };
 
+  $("linkTg").onclick = async () => {
+    const out = $("tgResult");
+    out.textContent = "Đang tạo liên kết…";
+    try {
+      const res = await fetch("/api/public/tg-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: puter.authToken }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      const a = document.createElement("a");
+      a.href = data.url;
+      a.textContent = "Mở Telegram và bấm Start để hoàn tất (trong 5 phút). Bot sẽ dùng hạn mức Puter của bạn.";
+      a.style.color = "#c4b5fd";
+      out.replaceChildren(a);
+    } catch (e) {
+      out.textContent = errText(e);
+    }
+  };
+
   $("signOut").onclick = async () => { await puter.auth.signOut(); location.reload(); };
   $("newChat").onclick = () => { if (busy) return; history = []; write(key("history"), null); $("log").replaceChildren(); };
   $("search").oninput = () => { renderModels(); renderQuota(); };

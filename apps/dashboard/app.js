@@ -386,6 +386,10 @@
       value: state.renderExternalUrl || (window.location.protocol === "https:" ? window.location.origin : ""),
       placeholder: "https://kaiser-bot.onrender.com (dùng để tự đăng ký webhook)",
     });
+    const puterModelInput = el("input", {
+      type: "text",
+      placeholder: "Model Puter cho bot, vd: gpt-5-nano (để trống nếu không đổi)",
+    });
     const webhookCheck = el("input", { type: "checkbox", checked: true });
     const promptTextarea = el("textarea", { class: "code-input", value: activePrompt });
     const resultContainer = el("div");
@@ -408,6 +412,7 @@
               botToken: botTokenInput.value.trim(),
               allowedUserIds: allowedUsersInput.value.trim(),
               systemPrompt: promptTextarea.value.trim(),
+              puterModel: puterModelInput.value.trim(),
               publicUrl: publicUrlInput.value.trim(),
               autoRegisterWebhook: webhookCheck.checked,
             }),
@@ -444,6 +449,8 @@
       allowedUsersInput,
       el("label", { class: "muted", text: "3. Địa chỉ public HTTPS của Render" }),
       publicUrlInput,
+      el("label", { class: "muted", text: "Model mặc định khi chat trên Telegram" }),
+      puterModelInput,
       el("label", { class: "row-inline" }, [
         webhookCheck,
         el("span", { text: "Tự động đăng ký webhook Telegram ngay sau khi lưu" }),

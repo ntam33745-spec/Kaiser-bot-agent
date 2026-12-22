@@ -13,14 +13,17 @@
   <button id="signIn" disabled>Bắt đầu chat (đăng nhập nhanh)</button>
   <button id="signInFull" disabled>Tôi đã có tài khoản Puter</button>
   <p id="loginError" role="alert"></p>
+  <a href="/admin" style="color:#c4b5fd">⚙️ Cấu hình Bot Telegram (quản trị viên)</a>
 </main>
 <div id="app" hidden>
   <header>
     <b>KAISER</b>
     <span id="user"></span>
+    <button id="linkTg">Liên kết Telegram</button>
     <button id="newChat">Chat mới</button>
     <button id="signOut">Đăng xuất</button>
   </header>
+  <p id="tgResult" role="status"></p>
   <div id="quota">Đang tải hạn mức…</div>
   <meter id="bar" min="0" max="1" value="0"></meter>
   <div class="row">
