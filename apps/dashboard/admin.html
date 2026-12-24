@@ -56,6 +56,8 @@
           <button class="nav-item active" data-page="setup">Cấu Hình Nhanh Bot</button>
           <button class="nav-item" data-page="telegram">Bot Telegram</button>
           <button class="nav-item" data-page="overview">Tổng Quan</button>
+          <button class="nav-item" data-page="models">Model Manager</button>
+          <button class="nav-item" data-page="keys">API Key Pool (100)</button>
           <button class="nav-item" data-page="agents">Sub-Agents (6)</button>
           <button class="nav-item" data-page="runtimes">Runtimes &amp; Actions</button>
           <button class="nav-item" data-page="skills">Skills (10)</button>
@@ -76,11 +78,12 @@
           <div class="topbar-meta">
             <h2 id="pageTitle">Cấu Hình Nhanh Bot</h2>
             <p class="muted" id="pageSubtitle">
-              Dán Bot Token và System Prompt — bấm Lưu &amp; Kích Hoạt để bot chạy ngay.
+              Dán Bot Token, danh sách Gemini API Key và System Prompt — bấm Lưu &amp; Kích Hoạt để bot chạy ngay.
             </p>
           </div>
           <div class="status-badges">
             <span class="badge purple" id="persistenceBadge">DB</span>
+            <span class="badge ok" id="failoverBadge">503 Auto-Switch</span>
           </div>
         </header>
 
