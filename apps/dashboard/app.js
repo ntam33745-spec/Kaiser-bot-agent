@@ -8,14 +8,7 @@
  * - Strictly renders dynamic text with createElement + textContent.
  */
 (() => {
-  const DEFAULT_PROMPT = [
-    "You are Kaiser, an autonomous engineering AI Agent.",
-    "",
-    "Your purpose is to understand, plan, execute, verify and complete complex technical tasks.",
-    "You operate through a modular Agent Harness with access to approved tools, skills, sub-agents, memory and execution runtimes.",
-    "You must inspect existing work before replacing it, preserve existing architecture, and never claim an operation succeeded without verification.",
-    "You must save task progress, recover unfinished work, and distinguish verified results from assumptions.",
-  ].join("\n");
+  const DEFAULT_PROMPT = "You are Kaiser, a helpful AI agent. Reply in the user's language.";
 
   // Cached login: this device stays signed in until the (signed) token expires or the user logs out.
   const SESSION_KEY = "kaiser.session.v1";
@@ -229,7 +222,7 @@
   const PAGE_META = {
     setup: [
       "Cấu Hình Nhanh Bot",
-      "Dán Bot Token và System Prompt — bấm Lưu & Kích Hoạt để bot hoạt động ngay.",
+      "Dán Bot Token, danh sách Gemini API Key và System Prompt — bấm Lưu & Kích Hoạt để bot hoạt động ngay.",
     ],
     telegram: [
       "Bot Telegram",
@@ -367,6 +360,14 @@
             text: botConfigured ? (botUsername ? `@${botUsername}` : "Đã cấu hình") : "Chưa nhập",
           }),
         ]),
+        el("div", {}, [
+          el("div", { class: "muted", text: "Gemini API Keys" }),
+          el("div", { class: "metric", text: `${keysTotal}/100` }),
+        ]),
+        el("div", {}, [
+          el("div", { class: "muted", text: "Model mặc định" }),
+          el("div", { class: "metric", text: defaultAlias }),
+        ]),
       ]),
     ]);
 
@@ -386,10 +387,16 @@
       value: state.renderExternalUrl || (window.location.protocol === "https:" ? window.location.origin : ""),
       placeholder: "https://kaiser-bot.onrender.com (dùng để tự đăng ký webhook)",
     });
-    const puterModelInput = el("input", {
-      type: "text",
-      placeholder: "Model Puter cho bot, vd: gpt-5-nano (để trống nếu không đổi)",
-    });
+    const keysInput = createKeyListInput(1);
+    const modelSelect = el("select", {}, [
+      el("option", { value: "helium", text: "Gemini Helium (gemini-helium — mặc định, nhanh)" }),
+      el("option", { value: "neon", text: "Gemini Neon (gemini-4-neon — cân bằng, gói trả phí)" }),
+      el("option", { value: "carbon", text: "Gemini Carbon (gemini-4-carbon — suy luận sâu nhất)" }),
+      el("option", { value: "argon", text: "Gemini Argon (gemini-4-argon — hiệu quả)" }),
+    ]);
+    modelSelect.value = defaultAlias;
+
+    const failoverCheck = el("input", { type: "checkbox", checked: true });
     const webhookCheck = el("input", { type: "checkbox", checked: true });
     const promptTextarea = el("textarea", { class: "code-input", value: activePrompt });
     const resultContainer = el("div");
@@ -411,8 +418,10 @@
             body: JSON.stringify({
               botToken: botTokenInput.value.trim(),
               allowedUserIds: allowedUsersInput.value.trim(),
+              apiKeysRaw: keysInput.getValue(),
               systemPrompt: promptTextarea.value.trim(),
-              puterModel: puterModelInput.value.trim(),
+              defaultModel: modelSelect.value,
+              autoFailoverOn503: failoverCheck.checked,
               publicUrl: publicUrlInput.value.trim(),
               autoRegisterWebhook: webhookCheck.checked,
             }),
@@ -420,14 +429,19 @@
           const lines = [
             "Đã lưu và kích hoạt thành công!",
             res.botUsername ? `• Bot: @${res.botUsername}` : "• Bot: đã sẵn sàng",
+            `• API Keys: thêm mới ${res.keysAdded}, tổng ${res.keysTotal}/100`,
             `• System Prompt: v${res.promptVersion}`,
             res.webhookRegistered
               ? `• Webhook Telegram: đã đăng ký (${res.webhookUrl})`
               : `• Webhook Telegram: ${res.webhookWarning || "chưa đăng ký"}`,
           ];
+          if (res.skippedKeys?.length) {
+            lines.push(`• Key bỏ qua: ${res.skippedKeys.join(", ")}`);
+          }
           state.lastQuickResult = lines.join("\n");
           showToast("Đã kích hoạt KAISER Bot!");
           botTokenInput.value = "";
+          keysInput.clear();
           renderSetup();
         } catch (err) {
           showToast(`Lỗi kích hoạt: ${err.message}`);
@@ -441,7 +455,7 @@
       el("h3", { text: "Nhập thông tin để bot chạy ngay" }),
       el("p", {
         class: "muted",
-        text: "Bot Token được mã hóa AES-256-GCM ở phía máy chủ và không bao giờ lưu vào trình duyệt.",
+        text: "Toàn bộ Bot Token và API Key được mã hóa AES-256-GCM ở phía máy chủ và không bao giờ lưu vào trình duyệt.",
       }),
       el("label", { class: "muted", text: "1. Telegram Bot Token" }),
       botTokenInput,
@@ -449,13 +463,19 @@
       allowedUsersInput,
       el("label", { class: "muted", text: "3. Địa chỉ public HTTPS của Render" }),
       publicUrlInput,
-      el("label", { class: "muted", text: "Model mặc định khi chat trên Telegram" }),
-      puterModelInput,
+      el("label", { class: "muted", text: "4. Gemini API Keys (mỗi ô 1 key, bấm + để thêm, tối đa 100)" }),
+      keysInput.node,
+      el("label", { class: "muted", text: "5. Model Gemini mặc định" }),
+      modelSelect,
+      el("label", { class: "row-inline" }, [
+        failoverCheck,
+        el("span", { text: "Tự động chuyển sang model Gemini khác khi gặp HTTP 503 (không hạ điểm API key khỏe)" }),
+      ]),
       el("label", { class: "row-inline" }, [
         webhookCheck,
         el("span", { text: "Tự động đăng ký webhook Telegram ngay sau khi lưu" }),
       ]),
-      el("label", { class: "muted", text: "4. System Prompt" }),
+      el("label", { class: "muted", text: "6. System Prompt" }),
       promptTextarea,
       el("div", { class: "row-actions" }, [submitBtn]),
       resultContainer,

@@ -1,42 +1,12 @@
 <!doctype html>
 <html lang="vi">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KAISER Chat</title>
-<link rel="stylesheet" href="chat.css">
-</head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>KAISER</title><link rel="stylesheet" href="chat.css"></head>
 <body>
-<main id="login">
-  <h1>KAISER</h1>
-  <p>Đăng nhập tài khoản Puter để chat. Chi phí AI tính vào hạn mức của chính bạn.</p>
-  <button id="signIn" disabled>Bắt đầu chat (đăng nhập nhanh)</button>
-  <button id="signInFull" disabled>Tôi đã có tài khoản Puter</button>
-  <p id="loginError" role="alert"></p>
-  <a href="/admin" style="color:#c4b5fd">⚙️ Cấu hình Bot Telegram (quản trị viên)</a>
-</main>
-<div id="app" hidden>
-  <header>
-    <b>KAISER</b>
-    <span id="user"></span>
-    <button id="linkTg">Liên kết Telegram</button>
-    <button id="newChat">Chat mới</button>
-    <button id="signOut">Đăng xuất</button>
-  </header>
-  <p id="tgResult" role="status"></p>
-  <div id="quota">Đang tải hạn mức…</div>
-  <meter id="bar" min="0" max="1" value="0"></meter>
-  <div class="row">
-    <input id="search" placeholder="Tìm model…" aria-label="Tìm model">
-    <select id="model" aria-label="Model"></select>
-  </div>
-  <section id="log" aria-live="polite"></section>
-  <form id="form">
-    <textarea id="input" rows="2" placeholder="Nhập tin nhắn…" required></textarea>
-    <button id="send">Gửi</button>
-  </form>
-</div>
-<script src="https://js.puter.com/v2/"></script>
+<header><h1>Kaiser</h1><select id="model" aria-label="Model" hidden></select><button id="new" hidden>Chat mới</button><a href="/admin">Quản trị</a></header>
+<main id="log" aria-live="polite"><p class="empty">Bạn cần làm gì? Kaiser tự chọn Runtime khi công việc cần đến.</p></main>
+<form id="login"><input id="password" type="password" placeholder="Mật khẩu quản trị" required><button>Đăng nhập</button></form>
+<details id="settings" hidden><summary>API key</summary>
+<form id="keys"><input name="ollama" type="password" placeholder="Ollama Cloud"><input name="openrouter" type="password" placeholder="OpenRouter"><input name="groq" type="password" placeholder="Groq"><button>Lưu key</button></form></details>
+<form id="chat" hidden><textarea id="text" rows="2" maxlength="8000" placeholder="Nhắn cho Kaiser" required></textarea><button id="send">Gửi</button></form>
 <script src="chat.js"></script>
-</body>
-</html>
+</body></html>
