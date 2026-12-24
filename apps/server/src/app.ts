@@ -1,3 +1,4 @@
+import { createGateway, PROVIDERS, ALL_MODELS, type ProviderId } from "./llm-gateway.ts";
 /**
  * KAISER Unified Render Server (Node.js 22 HTTP Server + Static Web Studio)
  * - Serves the bot configuration website directly on the same origin
@@ -9,7 +10,6 @@
  */
 
 import { readFile } from "node:fs/promises";
-import { createPuterLink } from "./puter-link.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { KaiserAgentCore } from "../../../packages/agent-core/src/index.ts";
@@ -149,10 +149,23 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
   const modelLastErrorMap = new Map<ModelAlias, string>();
 
   const memory = new SessionMemoryRuntime(store);
+  const storedKeys = await store.loadApiKeys();
   const keyManager = new ApiKeyRotationEngine({
     strategy: "health_aware",
-    initialRecords: [], // không nạp Gemini key nữa, AI chạy qua Puter trên trình duyệt
+    initialRecords: storedKeys,
   });
+
+  if (keyManager.count() === 0 && env.GEMINI_BOOTSTRAP_API_KEY) {
+    await keyManager.addKey(
+      {
+        rawKey: env.GEMINI_BOOTSTRAP_API_KEY.trim(),
+        label: "Bootstrap Env Key",
+        projectId: "bootstrap-env",
+      },
+      masterSecret,
+    );
+    await store.syncApiKeys(keyManager.exportRecords());
+  }
 
   // Telegram re-sends an update when the webhook does not answer quickly. Remember recent
   // update_ids so a slow model call never creates the same task twice.
@@ -212,12 +225,28 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
     }
   }
 
+  const gateway = createGateway({
+    fetchImpl,
+    preferred: async () => (await store.getSetting("llm_model"))?.value || ALL_MODELS[0]!,
+    keys: async (p) => ((await getDecryptedSetting(`llm_key_${p}`)) || env[PROVIDERS[p].env] || "").split(/[\s,]+/).filter(Boolean),
+  });
+  // Bộ xoay key cũ cần ít nhất một bản ghi; key thật do gateway quản lý.
+  async function ensureGatewayKey(): Promise<void> {
+    if (keyManager.count() > 0) return;
+    for (const p of Object.keys(PROVIDERS) as ProviderId[]) {
+      if (env[PROVIDERS[p].env] || (await store.getSetting(`llm_key_${p}`))?.value) {
+        await keyManager.addKey({ rawKey: "gateway-placeholder-key-000000000000", label: "LLM gateway", projectId: "gateway" }, masterSecret);
+        return;
+      }
+    }
+  }
+
   const models = new GeminiModelProvider({
-    models: reconciled.length > 0 ? reconciled : createDefaultModels(env),
+    models: (reconciled.length > 0 ? reconciled : createDefaultModels(env)).map((m) => ({ ...m, timeoutMs: 180_000 })),
+    fetchImpl: gateway.fetch,
     keyManager,
     masterSecret,
     logger,
-    fetchImpl,
     autoFailoverOn503: true,
     modelCooldownMs: 60_000,
     cooldownUntilMap: modelCooldownUntilMap,
@@ -289,7 +318,8 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
     subagents: subAgentRuntime,
     executor: executionRuntime,
     logger,
-    chatPermissions: (env.KAISER_CHAT_PERMISSIONS ?? "read")
+    requestApproval: async () => env.KAISER_AUTO_APPROVE !== "false",
+    chatPermissions: (env.KAISER_CHAT_PERMISSIONS ?? "read,write,network,dispatch")
       .split(",")
       .map((x) => x.trim().toLowerCase())
       .filter((x): x is "read" | "write" | "network" | "dispatch" | "admin" =>
@@ -315,16 +345,6 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
     await store.setSetting(key, enc.ciphertext, true, enc.iv);
   }
 
-  const puterLink = createPuterLink({
-    save: async (id, token) =>
-      token ? setEncryptedSetting(`puter_token:${id}`, token) : store.setSetting(`puter_token:${id}`, ""),
-    load: (id) => getDecryptedSetting(`puter_token:${id}`),
-    systemPrompt: async () => (await memory.getActiveSystemPrompt()).content,
-    defaultModel: async () =>
-      (await store.getSetting("puter_model"))?.value || (env.PUTER_MODEL ?? "").trim() || "gpt-5-nano",
-    fetchImpl,
-  });
-
   async function getEffectiveBotToken(): Promise<string> {
     return (await getDecryptedSetting(SETTING_BOT_TOKEN)) || (env.TELEGRAM_BOT_TOKEN ?? "").trim();
   }
@@ -341,6 +361,8 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
       .map((s) => s.trim())
       .filter(Boolean);
   }
+
+  await ensureGatewayKey();
 
   async function isAuthorized(req: IncomingMessage): Promise<boolean> {
     const authHeader = String(req.headers.authorization ?? "");
@@ -389,21 +411,15 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
       res.end(content);
     } catch {
       // SPA fallback to index.html for browser routes
-      const indexHtml = await readFile(resolve(dashboardDir, "admin.html"));
+      const indexHtml = await readFile(resolve(dashboardDir, "index.html"));
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", ...headers });
       res.end(indexHtml);
     }
   }
 
-  // Chỉ trang chat được phép nạp Puter.js; trang quản trị giữ CSP chặt.
-  function parsedPathIsChat(url = "/"): boolean {
-    const path = url.split("?")[0];
-    return path === "/" || path === "/index.html";
-  }
-
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
-    const secHeaders = buildSecurityHeaders(origin, allowedOrigin, parsedPathIsChat(req.url));
+    const secHeaders = buildSecurityHeaders(origin, allowedOrigin);
     const method = req.method ?? "GET";
     const parsedUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     const pathname = parsedUrl.pathname;
@@ -572,10 +588,7 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
       try {
         await handleTelegramUpdate(update, {
           botToken,
-          webChatUrl: ((env.RENDER_EXTERNAL_URL ?? "").trim() ||
-            ((await store.getSetting(SETTING_WEBHOOK_URL))?.value ?? "").replace(/\/webhooks\/telegram$/, "")),
           allowedUserIds: allowedUsers,
-          puter: puterLink,
           agent,
           models,
           keys: keyManager,
@@ -594,34 +607,9 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
     }
 
     // All remaining /api/* routes require admin authentication
-    // Công khai cho trang chat Puter: chỉ trả nội dung prompt đang dùng, đừng đặt bí mật trong prompt.
-    if (pathname === "/api/public/prompt" && method === "GET") {
-      const active = await memory.getActiveSystemPrompt();
-      sendJson(res, 200, { prompt: typeof active === "string" ? active : active.content }, secHeaders);
-      return;
-    }
-
-    if (pathname === "/api/public/tg-link" && method === "POST") {
-      const body = await readJsonBody<{ token?: string }>(req);
-      const bot = (await store.getSetting(SETTING_BOT_USERNAME))?.value ?? "";
-      if (!bot) {
-        sendJson(res, 409, { error: "Quản trị viên chưa cấu hình Bot Token tại /admin." }, secHeaders);
-        return;
-      }
-      const code = puterLink.createCode(assertNonEmptyString(body.token, "token", 4096));
-      sendJson(res, 200, { url: `https://t.me/${bot}?start=${code}` }, secHeaders);
-      return;
-    }
-
     if (pathname.startsWith("/api/")) {
       if (!(await isAuthorized(req))) {
         sendJson(res, 401, { error: "Unauthorized" }, secHeaders);
-        return;
-      }
-
-      // AI chạy hoàn toàn qua Puter trên trình duyệt: tắt mọi đường gọi model bằng API key phía server.
-      if (/^\/api\/(keys|chat)(\/|$)/.test(pathname) || /^\/api\/tasks\/[^/]+\/(run|resume)$/.test(pathname)) {
-        sendJson(res, 410, { error: "Đã bỏ Gemini API key. Hãy dùng trang chat Puter tại /." }, secHeaders);
         return;
       }
 
@@ -657,13 +645,20 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
           await store.setSetting(SETTING_ALLOWED_USERS, cleaned);
         }
 
-        const puterModel = (body as { puterModel?: unknown }).puterModel;
-        if (typeof puterModel === "string" && puterModel.trim()) {
-          await store.setSetting("puter_model", puterModel.trim().slice(0, 128));
-        }
-
-        const keysAdded = 0;
+        let keysAdded = 0;
         const skippedKeys: string[] = [];
+        if (typeof body.apiKeysRaw === "string" && body.apiKeysRaw.trim().length > 0) {
+          const parsed = parseBulkApiKeys(body.apiKeysRaw);
+          for (const item of parsed) {
+            if (keyManager.count() >= MAX_API_KEYS) {
+              skippedKeys.push(`${item.label} (đã đạt tối đa ${MAX_API_KEYS} key)`);
+              continue;
+            }
+            await keyManager.addKey(item, masterSecret);
+            keysAdded += 1;
+          }
+          await store.syncApiKeys(keyManager.exportRecords());
+        }
 
         let promptVersion = (await memory.getActiveSystemPrompt()).version;
         if (typeof body.systemPrompt === "string" && body.systemPrompt.trim().length > 0) {
@@ -1092,7 +1087,26 @@ export async function createKaiserServer(options: KaiserServerOptions = {}): Pro
         return;
       }
 
+      if (pathname === "/api/llm" && method === "GET") {
+        const providers: Record<string, boolean> = {};
+        for (const p of Object.keys(PROVIDERS) as ProviderId[]) providers[p] = Boolean((await getDecryptedSetting(`llm_key_${p}`)) || env[PROVIDERS[p].env]);
+        sendJson(res, 200, { providers, models: ALL_MODELS, model: (await store.getSetting("llm_model"))?.value || ALL_MODELS[0], lastUsed: gateway.state.lastUsed }, secHeaders);
+        return;
+      }
+      if (pathname === "/api/llm" && method === "POST") {
+        const body = await readJsonBody<{ model?: string; keys?: Record<string, string> }>(req);
+        if (body.model && ALL_MODELS.includes(body.model)) await store.setSetting("llm_model", body.model);
+        for (const p of Object.keys(PROVIDERS)) {
+          const key = body.keys?.[p]?.trim();
+          if (key) await setEncryptedSetting(`llm_key_${p}`, key.slice(0, 2000));
+        }
+        await ensureGatewayKey();
+        sendJson(res, 200, { ok: true }, secHeaders);
+        return;
+      }
+
       if (pathname === "/api/chat" && method === "POST") {
+        keyManager.resetHealth();
         const body = await readJsonBody<{ text?: string; sessionId?: string; modelAlias?: ModelAlias; stream?: boolean }>(req);
         const text = assertNonEmptyString(body.text, "text", 8000);
         const sessionId = /^[a-zA-Z0-9_-]{1,64}$/.test(body.sessionId ?? "") ? body.sessionId! : "web-admin";
