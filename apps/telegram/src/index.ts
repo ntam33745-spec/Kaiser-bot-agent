@@ -34,20 +34,15 @@ export interface TelegramBotDeps {
   skills: SkillsRuntime;
   subagents: SubAgentRuntime;
   fetchImpl?: typeof fetch;
-  webChatUrl?: string;
-  puter?: import("../../server/src/puter-link.ts").PuterLink;
 }
 
 const HELP_TEXT = [
   "KAISER — Trợ lý AI",
   "",
-  "Gửi /login một lần, sau đó nhắn tin để chat.",
+  "Cứ nhắn bình thường (chào hỏi, đặt câu hỏi...) là AI trả lời ngay.",
   "",
   "Lệnh:",
   "/start — Bắt đầu",
-  "/login — Đăng nhập Puter trên trình duyệt",
-  "/logout — Hủy liên kết",
-  "/model <tên> — Xem hoặc đổi model",
   "/help — Hướng dẫn",
   "/new — Xóa ngữ cảnh, bắt đầu cuộc trò chuyện mới",
 ].join("\n");
@@ -83,7 +78,6 @@ export async function sendTelegramMessage(
   chatId: number,
   text: string,
   fetchImpl: typeof fetch = fetch,
-  button?: { text: string; url: string },
 ): Promise<void> {
   if (!botToken) return;
   const safe = redactSecrets(text);
@@ -101,7 +95,6 @@ export async function sendTelegramMessage(
         chat_id: chatId,
         text: chunk,
         disable_web_page_preview: true,
-        ...(button ? { reply_markup: { inline_keyboard: [[button]] } } : {}),
       }),
       signal: AbortSignal.timeout(10_000),
     });
@@ -128,45 +121,17 @@ export async function handleTelegramUpdate(
   const cmd = (rawCmd ?? "").toLowerCase().split("@")[0] ?? "";
   const arg = argParts.join(" ").trim();
   let reply = "";
-  let button: { text: string; url: string } | undefined;
 
   try {
-    if (deps.puter && chatId !== msg.from.id) {
-      return { handled: false, reply: "" }; // chỉ chat riêng, tránh người khác dùng hạn mức của bạn
-    }
     switch (cmd) {
       case "/start":
-        if (arg && deps.puter) {
-          reply = (await deps.puter.confirm(userId, arg))
-            ? "Đã liên kết tài khoản Puter. Bạn nhắn tin để chat ngay."
-            : "Mã liên kết không hợp lệ hoặc đã hết hạn. Gửi /login để thử lại.";
-        } else {
-          reply = "KAISER đã sẵn sàng. Gửi /login để đăng nhập Puter, rồi nhắn tin để chat.";
-        }
+        reply = "KAISER đã sẵn sàng. Cứ nhắn tin để trò chuyện với AI, hoặc gửi /help để xem hướng dẫn.";
         break;
-      case "/logout":
-        await deps.puter?.logout(userId);
-        reply = "Đã hủy liên kết tài khoản Puter.";
-        break;
-      case "/model":
-        reply = `Model đang dùng: ${(await deps.puter?.setModel(userId, arg)) ?? "chưa cấu hình"}`;
-        break;
-      case "/login": {
-        const url = deps.webChatUrl;
-        if (url?.startsWith("https://")) {
-          reply = "Bấm nút bên dưới để mở trình duyệt và đăng nhập Puter.";
-          button = { text: "Đăng nhập Puter", url };
-        } else {
-          reply = "Chưa cấu hình địa chỉ HTTPS của trang chat. Quản trị viên cần đặt RENDER_EXTERNAL_URL hoặc đăng ký webhook.";
-        }
-        break;
-      }
       case "/help":
         reply = HELP_TEXT;
         break;
       case "/new": {
         deps.agent.clearChat(String(chatId));
-        deps.puter?.clear(userId);
         reply = "Đã xóa ngữ cảnh. Mình sẵn sàng cho cuộc trò chuyện mới!";
         break;
       }
@@ -175,12 +140,12 @@ export async function handleTelegramUpdate(
           reply = "Lệnh này không khả dụng. Gửi /help để xem hướng dẫn.";
           break;
         }
-        if (!deps.puter) {
-          reply = "Chat chưa được cấu hình.";
-          break;
-        }
+        // Plain message ("hi", a question...) -> the Gemini model answers directly
         await sendTelegramTyping(deps.botToken, chatId, deps.fetchImpl);
-        reply = await deps.puter.chat(userId, rawText);
+        const answer = await deps.agent.chat({ sessionId: String(chatId), text: rawText, grantedPermissions: deps.allowedUserIds.size > 0 ? undefined : [] });
+        reply = answer.switchedFrom
+          ? `${answer.text}\n\n(đã tự chuyển model: ${answer.switchedFrom} → ${answer.alias})`
+          : answer.text;
         break;
       }
     }
@@ -189,6 +154,6 @@ export async function handleTelegramUpdate(
     reply = "Xin lỗi, hiện chưa xử lý được yêu cầu. Bạn thử lại sau ít phút nhé.";
   }
 
-  await sendTelegramMessage(deps.botToken, chatId, reply, deps.fetchImpl, button);
+  await sendTelegramMessage(deps.botToken, chatId, reply, deps.fetchImpl);
   return { handled: true, reply };
 }
